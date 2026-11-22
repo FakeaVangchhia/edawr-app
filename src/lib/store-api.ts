@@ -5,6 +5,7 @@ import type {
   BasketQuote,
   CartLine,
   DeliveryType,
+  PaymentMethod,
   StoreCategory,
   StoreConfig,
   StoreProduct,
@@ -219,6 +220,7 @@ export async function placeOrder(
   lines: CartLine[],
   details: CheckoutDetails,
   deliveryType: DeliveryType,
+  paymentMethod: PaymentMethod = 'cod',
 ): Promise<TrackedOrder> {
   const items = toBasketItems(lines);
 
@@ -230,12 +232,16 @@ export async function placeOrder(
   // Computed once and reused by the retry below, which is the entire point of
   // an idempotency key: if the first attempt somehow committed before failing,
   // the retry is handed the same order rather than placing a second one.
+  //
+  // The payment method is part of the attempt, so switching from cash to
+  // online with the same basket is a new order rather than a replay of the
+  // cash one.
   const idempotencyKey = checkoutAttemptKey(
     basketSignature(
       items.map(({ product_id, quantity }) => ({ productId: product_id, quantity })),
-    ),
+    ) + (paymentMethod === 'online' ? '#online' : ''),
   );
-  const body = { ...details, delivery_type: deliveryType, items };
+  const body = { ...details, delivery_type: deliveryType, payment_method: paymentMethod, items };
 
   const send = (token: string) =>
     request<TrackedOrder>('/api/store/orders', {

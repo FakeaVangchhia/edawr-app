@@ -21,6 +21,7 @@ import {
   Bike,
   ChefHat,
   Check,
+  CreditCard,
   Loader2,
   MapPin,
   PackageCheck,
@@ -52,6 +53,7 @@ import {
 import { isLive, isStopped } from '@/lib/order-status';
 import { forgetOrder } from '@/lib/recent-orders';
 import { cancelOrder, trackOrder } from '@/lib/store-api';
+import { openWebPayment } from '@/lib/web-payment';
 import { GUTTER, colors } from '@/theme';
 import type { OrderStatus, TrackedOrder } from '@/types';
 
@@ -230,6 +232,19 @@ export default function OrderTrackerScreen() {
   // place of the step list instead.
   const stopped = isStopped(order.status);
   const currentStep = STEPS.findIndex((step) => step.status === order.status);
+  // An online order not paid yet. Paying happens on the storefront's page in
+  // the browser; this screen refreshes when the app comes back to the
+  // foreground, so the status flips to Placed without the customer doing more.
+  const awaitingPayment = order.status === 'Awaiting payment';
+
+  const pay = async () => {
+    const opened = await openWebPayment(token);
+    if (!opened) {
+      toast.error('Could not open the payment page', {
+        description: 'Check that a browser is installed, then try again.',
+      });
+    }
+  };
 
   const cancel = async () => {
     if (isCancelling) return;
@@ -353,7 +368,38 @@ export default function OrderTrackerScreen() {
       ) : null}
 
       <View className="mt-8 gap-6">
-        {!stopped && !delivered ? (
+        {awaitingPayment ? (
+          <View className="bg-primary gap-5 rounded-4xl p-6">
+            <View className="flex-row items-center gap-4">
+              <View className="bg-amber h-12 w-12 shrink-0 items-center justify-center rounded-2xl">
+                <CreditCard size={24} color={colors.amberForeground} />
+              </View>
+              <View className="flex-1">
+                <Text className="text-primary-foreground text-xl font-semibold">
+                  Waiting for your payment
+                </Text>
+                <Text className="text-primary-foreground/70 text-sm">
+                  {'Your items are held for you' +
+                    (order.payment_expires_at
+                      ? ' until ' + formatClockTime(order.payment_expires_at)
+                      : '') +
+                    '. The store starts packing the moment you pay.'}
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void pay()}
+              className="bg-amber h-12 items-center justify-center rounded-full active:scale-[0.99]"
+            >
+              <Text className="text-amber-foreground text-sm font-semibold">
+                {'Pay ' + formatMoney(order.grand_total) + ' now'}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {!stopped && !delivered && !awaitingPayment ? (
           <View className="bg-primary flex-row items-center gap-4 rounded-4xl p-6">
             <View className="bg-amber h-12 w-12 shrink-0 items-center justify-center rounded-2xl">
               <Zap size={24} color={colors.amberForeground} fill={colors.amberForeground} />
@@ -400,8 +446,9 @@ export default function OrderTrackerScreen() {
                 </Text>
                 {failed ? (
                   <Text className="text-muted-foreground mt-2 text-sm">
-                    You have not been charged — this order was cash on delivery. Place it again
-                    whenever you are ready.
+                    {order.payment_method === 'online'
+                      ? 'You paid online for this order. The store will contact you about a refund.'
+                      : 'You have not been charged — this order was cash on delivery. Place it again whenever you are ready.'}
                   </Text>
                 ) : null}
                 {!failed && order.cancelled_at ? (
@@ -586,13 +633,7 @@ export default function OrderTrackerScreen() {
                 order that never reached the door was never paid. Saying "paid"
                 under the total of a cancelled or failed order reads as a charge
                 the customer then goes looking for. */}
-            <Text className="text-muted-foreground pt-1 text-xs">
-              {delivered
-                ? 'Paid by cash on delivery.'
-                : stopped
-                  ? 'Nothing was charged for this order.'
-                  : 'To be paid by cash on delivery.'}
-            </Text>
+            <Text className="text-muted-foreground pt-1 text-xs">{paymentNote(order)}</Text>
           </View>
 
           {order.can_cancel ? (
@@ -634,6 +675,28 @@ export default function OrderTrackerScreen() {
  * case where a flat "no rider was assigned" reads as plainly false — someone
  * did try.
  */
+/** Where the money stands, from the server's derived `payment_status`. */
+function paymentNote(order: TrackedOrder): string {
+  if (order.payment_method !== 'online') {
+    if (order.status === 'Delivered') return 'Paid by cash on delivery.';
+    return isStopped(order.status)
+      ? 'Nothing was charged for this order.'
+      : 'To be paid by cash on delivery.';
+  }
+  switch (order.payment_status) {
+    case 'awaiting':
+      return 'Not paid yet — pay online above to confirm the order.';
+    case 'paid':
+      return 'Paid online. Nothing to pay at the door.';
+    case 'refunded':
+      return 'Paid online and refunded in full. Banks usually take 5–7 working days to show it.';
+    case 'refund_pending':
+      return 'Paid online. Your refund is being processed.';
+    default:
+      return 'Nothing was charged for this order.';
+  }
+}
+
 function riderNote(status: OrderStatus): string {
   if (status === 'Failed') return 'The rider who attempted this delivery has been released from it.';
   if (status === 'Delivered' || status === 'Cancelled') return 'No rider is attached to this order.';

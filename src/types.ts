@@ -119,6 +119,9 @@ export interface StoreConfig {
   delivery_radius_km: number;
   store_latitude: number;
   store_longitude: number;
+
+  /** Whether checkout takes `payment_method: "online"`. Optional for older APIs. */
+  online_payments?: boolean;
 }
 
 /** One priced row of a quoted basket, as the server computed it. */
@@ -177,6 +180,10 @@ export interface BasketQuote {
  * shows the customer an order still cheerfully on its way.
  */
 export type OrderStatus =
+  // An online checkout whose payment has not been confirmed yet. Stock is
+  // held; it becomes Placed when Razorpay confirms, or Cancelled when the
+  // payment window closes.
+  | 'Awaiting payment'
   | 'Placed'
   | 'Packing'
   | 'Ready'
@@ -184,6 +191,17 @@ export type OrderStatus =
   | 'Delivered'
   | 'Cancelled'
   | 'Failed';
+
+export type PaymentMethod = 'cod' | 'online';
+
+export type PaymentStatus =
+  | 'cod_due'
+  | 'cod_collected'
+  | 'awaiting'
+  | 'paid'
+  | 'refund_pending'
+  | 'refunded'
+  | 'unpaid';
 
 export interface OrderItem {
   id: number;
@@ -241,7 +259,12 @@ export interface TrackedOrder {
   delivery_fee: number;
   handling_fee: number;
   grand_total: number;
-  payment_method: string;
+  payment_method: PaymentMethod;
+  /** The money in one word, derived server-side. Optional for older APIs. */
+  payment_status?: PaymentStatus;
+  /** When an unpaid online order gives its stock back. */
+  payment_expires_at?: string | null;
+  refunded_at?: string | null;
   delivery_type: DeliveryType;
   delivery_type_label: string;
   promised_minutes: number;

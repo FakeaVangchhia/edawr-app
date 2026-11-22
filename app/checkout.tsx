@@ -14,8 +14,8 @@
  * wired to nothing.
  */
 import { Link, useLocalSearchParams, useRouter } from 'expo-router';
-import { Banknote, Check, Crosshair, Loader2, MapPin, Plus } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { Banknote, Check, CreditCard, Crosshair, Loader2, MapPin, Plus } from 'lucide-react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Image,
   KeyboardAvoidingView,
@@ -60,10 +60,11 @@ import { recentOrdersArePersisted, rememberOrder } from '@/lib/recent-orders';
 import { saveSession } from '@/lib/session';
 import { registerForPushNotifications } from '@/push';
 import { placeOrder } from '@/lib/store-api';
+import { openWebPayment } from '@/lib/web-payment';
 import { checkoutBlocked, flaggedItems, parseUnavailable } from '@/lib/unavailable';
 import { isValidAddress, isValidIndianMobile, isValidName } from '@/lib/validation';
 import { GUTTER, colors } from '@/theme';
-import type { DeliveryType, UnavailableItem } from '@/types';
+import type { DeliveryType, PaymentMethod, UnavailableItem } from '@/types';
 
 interface FieldErrors {
   name?: string;
@@ -121,6 +122,7 @@ export default function CheckoutScreen() {
   const [address, setAddress, resetAddress] = useDraft(savedAddress);
   const [landmark, setLandmark, resetLandmark] = useDraft(savedLandmark);
   const [notes, setNotes] = useState('');
+  const [paymentChoice, setPaymentChoice] = useState<PaymentMethod>('cod');
   const [errors, setErrors] = useState<FieldErrors>({});
   const [isPlacing, setIsPlacing] = useState(false);
   const [failure, setFailure] = useState('');
@@ -188,6 +190,10 @@ export default function CheckoutScreen() {
   // screen through a closing time, and because the server will refuse anyway —
   // this is what stops them finding that out after filling in the whole form.
   const storeClosed = config ? !config.is_open : false;
+  // Re-read every render: if the server turns online payment off mid-session
+  // this falls back to cash rather than submitting a method it would refuse.
+  const onlineAvailable = Boolean(config?.online_payments);
+  const paymentMethod: PaymentMethod = onlineAvailable ? paymentChoice : 'cod';
 
   const addressOverridden = address !== savedAddress;
 
@@ -267,6 +273,7 @@ export default function CheckoutScreen() {
             : {}),
         },
         deliveryType,
+        paymentMethod,
       );
 
       // Remember the token before anything else: it is handed over exactly once
@@ -339,6 +346,18 @@ export default function CheckoutScreen() {
       // checks the flag.
       router.replace({ pathname: '/order/[token]', params: { token: order.tracking_token } });
       clearCart();
+
+      // Online: the order exists and holds its stock; send the customer to
+      // pay. The tracking screen just opened shows "Waiting for your payment"
+      // with its own Pay button, and refreshes when they come back.
+      if (order.status === 'Awaiting payment') {
+        const opened = await openWebPayment(order.tracking_token);
+        if (!opened) {
+          toast.error('Could not open the payment page', {
+            description: 'Tap "Pay now" on the order screen to try again.',
+          });
+        }
+      }
     } catch (caught: unknown) {
       if (!mounted.current) return;
 
@@ -636,9 +655,29 @@ export default function CheckoutScreen() {
             </View>
           ) : null}
 
-          {/* --- Payment: a statement, not a control ------------------- */}
+          {/* --- Payment ------------------------------------------------ */}
           <View className="border-border/70 rounded-4xl border p-6">
             <Text className="text-foreground text-lg font-semibold">Payment</Text>
+            {onlineAvailable ? (
+              <View accessibilityRole="radiogroup" className="mt-4 gap-3">
+                <PaymentOption
+                  selected={paymentMethod === 'online'}
+                  onSelect={() => setPaymentChoice('online')}
+                  disabled={isPlacing}
+                  icon={<CreditCard size={20} color={colors.amber} />}
+                  title="Pay online"
+                  note="UPI, cards or netbanking through Razorpay. Opens a secure page in your browser."
+                />
+                <PaymentOption
+                  selected={paymentMethod === 'cod'}
+                  onSelect={() => setPaymentChoice('cod')}
+                  disabled={isPlacing}
+                  icon={<Banknote size={20} color={colors.amber} />}
+                  title="Cash on delivery"
+                  note="Pay the rider at your door."
+                />
+              </View>
+            ) : (
             <View className="bg-surface mt-4 flex-row items-center gap-3 rounded-3xl p-4">
               <View className="bg-amber-soft h-10 w-10 shrink-0 items-center justify-center rounded-2xl">
                 <Banknote size={20} color={colors.amber} />
@@ -650,6 +689,7 @@ export default function CheckoutScreen() {
                 </Text>
               </View>
             </View>
+            )}
           </View>
 
           {/* --- Your order and the bill ------------------------------- */}
@@ -761,7 +801,13 @@ export default function CheckoutScreen() {
         >
           {isPlacing ? <Loader2 size={16} color={colors.primaryForeground} /> : null}
           <Text className="text-primary-foreground text-base font-semibold">
-            {isPlacing ? 'Placing order…' : storeClosed ? 'Store closed' : 'Place order'}
+            {isPlacing
+              ? 'Placing order…'
+              : storeClosed
+                ? 'Store closed'
+                : paymentMethod === 'online'
+                  ? 'Continue to payment'
+                  : 'Place order'}
           </Text>
           {!isPlacing && !storeClosed && quote && flagged.length === 0 ? (
             <Text className="text-primary-foreground num text-base font-semibold">
@@ -867,5 +913,52 @@ function CheckoutSkeleton() {
         <Skeleton className="h-96 rounded-4xl" />
       </View>
     </ScrollView>
+  );
+}
+
+/** One payment method: a radio in behaviour, a card in looks. */
+function PaymentOption({
+  selected,
+  onSelect,
+  disabled,
+  icon,
+  title,
+  note,
+}: {
+  selected: boolean;
+  onSelect: () => void;
+  disabled: boolean;
+  icon: ReactNode;
+  title: string;
+  note: string;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ selected, disabled }}
+      onPress={onSelect}
+      disabled={disabled}
+      className={
+        'flex-row items-center gap-3 rounded-3xl border p-4 ' +
+        (selected ? 'border-primary bg-surface' : 'border-border/70') +
+        (disabled ? ' opacity-60' : '')
+      }
+    >
+      <View className="bg-amber-soft h-10 w-10 shrink-0 items-center justify-center rounded-2xl">
+        {icon}
+      </View>
+      <View className="flex-1">
+        <Text className="text-foreground text-sm font-semibold">{title}</Text>
+        <Text className="text-muted-foreground text-xs">{note}</Text>
+      </View>
+      <View
+        className={
+          'h-5 w-5 items-center justify-center rounded-full border ' +
+          (selected ? 'border-primary bg-primary' : 'border-border')
+        }
+      >
+        {selected ? <Check size={12} color={colors.primaryForeground} /> : null}
+      </View>
+    </Pressable>
   );
 }

@@ -191,9 +191,30 @@ describe('placeOrder and the session', () => {
     await placeOrder(LINES, DETAILS, 'instant');
 
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    // `payment_method` is a closed choice like the tier: how to pay, never how much.
     expect(Object.keys(body).sort()).toEqual(
-      ['customer_address', 'customer_name', 'customer_phone', 'delivery_type', 'items'].sort(),
+      [
+        'customer_address',
+        'customer_name',
+        'customer_phone',
+        'delivery_type',
+        'items',
+        'payment_method',
+      ].sort(),
     );
+    expect(body.payment_method).toBe('cod');
     expect(body.items).toEqual([{ product_id: 3, quantity: 2 }]);
+  });
+
+  it('asks for online payment only when told to, and still sends no amount', async () => {
+    fetchMock.mockImplementation(json({ id: 1, tracking_token: 't' }));
+
+    await placeOrder(LINES, DETAILS, 'instant', 'online');
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.payment_method).toBe('online');
+    for (const key of ['amount', 'grand_total', 'total', 'price']) {
+      expect(body).not.toHaveProperty(key);
+    }
   });
 });

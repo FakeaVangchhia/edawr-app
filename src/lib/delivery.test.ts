@@ -1,8 +1,10 @@
 import {
   DEFAULT_DELIVERY_TYPE,
   FALLBACK_TIERS,
+  cashFee,
   deliveryFeeLabel,
   feeForTier,
+  preferredPaymentMethod,
   quoteSignature,
   tierFor,
   hasTierChoice,
@@ -89,6 +91,50 @@ describe('quoteSignature', () => {
 
   it('distinguishes an empty basket per tier', () => {
     expect(quoteSignature([], 'instant')).not.toBe(quoteSignature([], 'slow'));
+  });
+
+  it('changes when the payment method changes and nothing else does', () => {
+    // Cash carries its own fee. Keyed without the method, switching to cash on
+    // the payment step would leave the UPI total on screen under "Cash on
+    // delivery" until something unrelated re-priced the basket.
+    const basket = [line(1, 2)];
+    expect(quoteSignature(basket, 'instant', 'online')).not.toBe(
+      quoteSignature(basket, 'instant', 'cod'),
+    );
+  });
+
+  it('treats an unnamed method as cash, as the server does', () => {
+    expect(quoteSignature([line(1, 2)], 'instant')).toBe(
+      quoteSignature([line(1, 2)], 'instant', 'cod'),
+    );
+  });
+});
+
+describe('preferredPaymentMethod', () => {
+  it('is UPI when the store takes it', () => {
+    expect(preferredPaymentMethod(config({ online_payments: true }))).toBe('online');
+  });
+
+  it('is cash when it does not, or before the config arrives', () => {
+    expect(preferredPaymentMethod(config({ online_payments: false }))).toBe('cod');
+    expect(preferredPaymentMethod(config())).toBe('cod');
+    expect(preferredPaymentMethod(null)).toBe('cod');
+  });
+});
+
+describe('cashFee', () => {
+  it("is the server's figure while UPI is on offer", () => {
+    expect(cashFee(config({ online_payments: true, cod_fee: 10 }))).toBe(10);
+  });
+
+  it('is zero when cash is the only way to pay', () => {
+    // The server does not charge it then, so the label must not claim it.
+    expect(cashFee(config({ online_payments: false, cod_fee: 10 }))).toBe(0);
+  });
+
+  it('is zero from an older API or before the config arrives', () => {
+    expect(cashFee(config({ online_payments: true }))).toBe(0);
+    expect(cashFee(null)).toBe(0);
   });
 });
 

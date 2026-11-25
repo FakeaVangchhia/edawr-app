@@ -1,22 +1,38 @@
 /**
- * Checkout.
+ * Checkout, in three steps: confirm the address, choose how to pay, confirm.
  *
  * Ported from `edawr-frontend/src/app/checkout/CheckoutPage.tsx`.
  *
  * **It sends no money.** The request body carries product ids, quantities, the
- * customer's details and a delivery tier — no price, no fee, no total. The
- * server prices the order from its own catalogue. Anything else would be a
- * checkout where the customer names their own price.
+ * customer's details, a delivery tier and a payment method — no price, no fee,
+ * no total. The server prices the order from its own catalogue, including the
+ * cash-on-delivery fee. Anything else would be a checkout where the customer
+ * names their own price.
  *
- * **It offers no payment method it cannot honour.** `Order.PAYMENT_CHOICES` is
- * cash on delivery and nothing else, so that is the only option shown — as a
- * statement, not a control. The prototype's UPI and card tiles were buttons
- * wired to nothing.
+ * **It offers no payment method it cannot honour.** Cash always; UPI only when
+ * `/api/store/config` says `online_payments`. The "+₹10" beside cash is the
+ * config's own figure and the confirm step's total is a quote for the method
+ * actually chosen — the app never adds the fee itself.
+ *
+ * **The step is screen state, not a route.** The storefront keeps it on the
+ * URL so the browser's back button steps back; here Android's hardware back
+ * does the same through `BackHandler`, and leaving the screen discards it.
  */
 import { Link, useLocalSearchParams, useRouter } from 'expo-router';
-import { Banknote, Check, CreditCard, Crosshair, Loader2, MapPin, Plus } from 'lucide-react-native';
+import {
+  Banknote,
+  Check,
+  Crosshair,
+  Loader2,
+  MapPin,
+  Pencil,
+  Plus,
+  ShieldCheck,
+  Smartphone,
+} from 'lucide-react-native';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  BackHandler,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -45,7 +61,7 @@ import { ApiError, assetUrl } from '@/lib/api';
 import { clearCart } from '@/lib/cart-store';
 import { clearCheckoutAttempt } from '@/lib/checkout-attempt';
 import { signUp } from '@/lib/customer-api';
-import { DEFAULT_DELIVERY_TYPE, hasTierChoice } from '@/lib/delivery';
+import { DEFAULT_DELIVERY_TYPE, cashFee, hasTierChoice } from '@/lib/delivery';
 import { formatMoney } from '@/lib/format';
 import {
   distanceFromStore,
@@ -65,6 +81,16 @@ import { checkoutBlocked, flaggedItems, parseUnavailable } from '@/lib/unavailab
 import { isValidAddress, isValidIndianMobile, isValidName } from '@/lib/validation';
 import { GUTTER, colors } from '@/theme';
 import type { DeliveryType, PaymentMethod, UnavailableItem } from '@/types';
+
+type Step = 0 | 1 | 2;
+
+const STEP_LABELS = ['Address', 'Payment', 'Confirm'] as const;
+
+const STEP_INTRO: Record<Step, string> = {
+  0: 'Where should the rider bring it?',
+  1: 'Pay by UPI now, or in cash at your door.',
+  2: 'One last look. Your order leaves the store the moment you confirm.',
+};
 
 interface FieldErrors {
   name?: string;
@@ -122,7 +148,11 @@ export default function CheckoutScreen() {
   const [address, setAddress, resetAddress] = useDraft(savedAddress);
   const [landmark, setLandmark, resetLandmark] = useDraft(savedLandmark);
   const [notes, setNotes] = useState('');
-  const [paymentChoice, setPaymentChoice] = useState<PaymentMethod>('cod');
+  // UPI is selected first wherever it is offered: it is the cheaper option and
+  // needs nothing at the door. `paymentMethod` below falls back to cash
+  // whenever the server is not offering UPI, whatever this says.
+  const [paymentChoice, setPaymentChoice] = useState<PaymentMethod>('online');
+  const [step, setStep] = useState<Step>(0);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [isPlacing, setIsPlacing] = useState(false);
   const [failure, setFailure] = useState('');
@@ -174,7 +204,32 @@ export default function CheckoutScreen() {
     };
   }, []);
 
-  const { quote, isLoading, error } = useQuote(lines, deliveryType, hydrated);
+  // Each step starts at its top. Without this, tapping "Continue" from the
+  // bottom of a long address form opened the payment step scrolled past its
+  // heading.
+  const scrollRef = useRef<ScrollView>(null);
+  // A field to focus once the address step is back on screen: when a later
+  // step finds a problem the input does not exist until that step renders.
+  const focusAfterStep = useRef<React.RefObject<TextInput | null> | null>(null);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+    if (step === 0 && focusAfterStep.current) {
+      focusAfterStep.current.current?.focus();
+      focusAfterStep.current = null;
+    }
+  }, [step]);
+
+  // Android's back button steps back through checkout before it leaves it —
+  // what the storefront gets from the browser's history.
+  useEffect(() => {
+    if (step === 0) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!isPlacing) setStep((current) => (current > 0 ? ((current - 1) as Step) : current));
+      return true;
+    });
+    return () => subscription.remove();
+  }, [step, isPlacing]);
 
   /**
    * The position the order is sent with: one shared on this screen, else the
@@ -194,6 +249,11 @@ export default function CheckoutScreen() {
   // this falls back to cash rather than submitting a method it would refuse.
   const onlineAvailable = Boolean(config?.online_payments);
   const paymentMethod: PaymentMethod = onlineAvailable ? paymentChoice : 'cod';
+  // The config's figure, for the "+₹10" label only. What is charged is the
+  // quote below, priced by the server for whichever method is selected.
+  const codFee = cashFee(config);
+
+  const { quote, isLoading, error } = useQuote(lines, deliveryType, paymentMethod, hydrated);
 
   const addressOverridden = address !== savedAddress;
 
@@ -225,9 +285,33 @@ export default function CheckoutScreen() {
       [next.address, addressRef],
       [next.signupPassword, passwordRef],
     ] as const).find(([message]) => message);
-    if (first) first[1].current?.focus();
+    if (first) {
+      // Every field lives on the address step, so a problem found from a later
+      // step goes back there first and focuses once it has rendered.
+      if (step === 0) {
+        first[1].current?.focus();
+      } else {
+        focusAfterStep.current = first[1];
+        setStep(0);
+      }
+    }
 
     return Object.keys(next).length === 0;
+  };
+
+  /** The bottom button's job on each step: confirm it and move on. */
+  const advance = () => {
+    if (isPlacing) return;
+    setFailure('');
+    if (step === 0) {
+      if (validate()) setStep(1);
+      return;
+    }
+    if (step === 1) {
+      setStep(2);
+      return;
+    }
+    void submit();
   };
 
   const locate = async () => {
@@ -402,7 +486,40 @@ export default function CheckoutScreen() {
 
   const flagged = flaggedItems(unavailable, quote);
   const blocked = checkoutBlocked({ quote, flagged, storeClosed, outsideArea });
-  const ctaDisabled = isPlacing || isLoading || blocked;
+
+  // The confirm step's quote must be for the method on screen; `useQuote`
+  // discards any other, so a mismatch is an older API that echoes no method.
+  const quotedForMethod =
+    quote !== null && (quote.payment_method === undefined || quote.payment_method === paymentMethod);
+  // The final button needs a priced, unblocked basket. The two before it need
+  // only what is already known to stop the order, not a quote — a slow quote
+  // must not hold someone on the address step.
+  const knownBlock =
+    storeClosed || flagged.length > 0 || outsideArea || (quote !== null && !quote.meets_minimum);
+  const ctaDisabled =
+    isPlacing || (step === 2 ? blocked || isLoading || !quotedForMethod : knownBlock);
+  const totalText =
+    !storeClosed && quote && quotedForMethod && flagged.length === 0
+      ? formatMoney(quote.grand_total)
+      : null;
+  const ctaLabel = isPlacing
+    ? 'Placing order…'
+    : storeClosed
+      ? 'Store closed'
+      : step === 0
+        ? 'Continue to payment'
+        : step === 1
+          ? 'Review order'
+          : paymentMethod === 'online'
+            ? totalText
+              ? 'Pay ' + totalText + ' by UPI'
+              : 'Pay by UPI'
+            : totalText
+              ? 'Place order · ' + totalText
+              : 'Place order';
+  const fullAddress = [address.trim(), landmark.trim() && 'Landmark: ' + landmark.trim()]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <KeyboardAvoidingView
@@ -410,237 +527,240 @@ export default function CheckoutScreen() {
       className="bg-background flex-1"
     >
       <ScrollView
+        ref={scrollRef}
         contentContainerClassName="py-8"
         contentContainerStyle={{ paddingHorizontal: GUTTER, paddingBottom: 120 }}
         keyboardShouldPersistTaps="handled"
       >
         <Text className="text-foreground text-3xl font-semibold">Checkout</Text>
-        <Text className="text-muted-foreground mt-2 text-base">
-          One screen. Your order leaves the store the moment you confirm.
-        </Text>
+        <Text className="text-muted-foreground mt-2 text-base">{STEP_INTRO[step]}</Text>
 
-        <View className="mt-8 gap-6">
-          {/* --- Where to deliver ------------------------------------- */}
-          <View className="border-border/70 rounded-4xl border p-6">
-            <View className="flex-row items-center justify-between gap-4">
-              <Text className="text-foreground text-lg font-semibold">Where to deliver</Text>
-              <Link href="/addresses" asChild>
-                <Pressable accessibilityRole="link" className="flex-row items-center gap-1" hitSlop={8}>
-                  <Plus size={14} color={colors.foreground} />
-                  <Text className="text-foreground text-sm font-medium">Manage</Text>
-                </Pressable>
-              </Link>
-            </View>
+        <StepIndicator current={step} onSelect={setStep} disabled={isPlacing} />
 
-            {book.entries.length > 0 ? (
-              <View className="mt-4 gap-3">
-                {book.entries.map((entry) => {
-                  const active = entry.id === saved?.id && !addressOverridden;
-                  return (
-                    <Pressable
-                      key={entry.id}
-                      accessibilityRole="radio"
-                      accessibilityState={{ selected: active }}
-                      onPress={() => {
-                        selectAddress(entry.id);
-                        resetAddress();
-                        resetLandmark();
-                        setErrors((current) => ({ ...current, address: undefined }));
-                      }}
-                      className={
-                        'rounded-3xl border p-4 ' +
-                        (active ? 'border-primary bg-secondary' : 'border-border/70')
-                      }
-                    >
-                      <View className="flex-row items-center justify-between gap-2">
-                        <Text className="text-foreground text-sm font-semibold">{entry.label}</Text>
-                        {active ? (
-                          <View className="bg-primary h-5 w-5 shrink-0 items-center justify-center rounded-full">
-                            <Check size={12} color={colors.primaryForeground} />
-                          </View>
-                        ) : null}
-                      </View>
-                      <Text className="text-muted-foreground mt-1 text-xs leading-relaxed">
-                        {toDeliveryAddress(entry)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : null}
-
-            <View className="mt-4 gap-4">
-              <Field
-                label="Your name"
-                value={name}
-                onChange={(value) => {
-                  setName(value);
-                  setErrors((current) => ({ ...current, name: undefined }));
-                }}
-                placeholder="Who should the rider ask for?"
-                error={errors.name}
-                autoComplete="name"
-                inputRef={nameRef}
-                onNext={() => phoneRef.current?.focus()}
-              />
-              <Field
-                label="Mobile number"
-                value={phone}
-                onChange={(value) => {
-                  setPhone(value);
-                  setErrors((current) => ({ ...current, phone: undefined }));
-                }}
-                placeholder="98123 45678"
-                keyboardType="phone-pad"
-                autoComplete="tel"
-                error={errors.phone}
-                inputRef={phoneRef}
-                onNext={() => addressRef.current?.focus()}
-              />
-              <Field
-                label="Delivery address"
-                value={address}
-                onChange={(value) => {
-                  setAddress(value);
-                  setErrors((current) => ({ ...current, address: undefined }));
-                }}
-                placeholder="House, street, locality"
-                error={errors.address}
-                multiline
-                inputRef={addressRef}
-              />
-            </View>
-
-            <View className="bg-surface mt-4 rounded-3xl p-4">
-              <View className="flex-row flex-wrap items-center gap-3">
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => void locate()}
-                  disabled={isLocating || isPlacing}
-                  className={
-                    'border-border h-10 flex-row items-center gap-2 rounded-full border px-4 ' +
-                    (isLocating || isPlacing ? 'opacity-60' : '')
-                  }
-                >
-                  {isLocating ? (
-                    <Loader2 size={16} color={colors.foreground} />
-                  ) : (
-                    <Crosshair size={16} color={colors.foreground} />
-                  )}
-                  <Text className="text-foreground text-sm font-semibold">
-                    {position ? 'Update my location' : 'Share my location'}
-                  </Text>
-                </Pressable>
-                <Text className="text-muted-foreground flex-1 text-xs">
-                  Optional. It helps the rider find you and lets us check we deliver to your area.
-                </Text>
+        <View className="mt-6 gap-6">
+          {/* --- Step 1: confirm the address -------------------------- */}
+          {step === 0 ? (
+            <View className="border-border/70 rounded-4xl border p-6">
+              <View className="flex-row items-center justify-between gap-4">
+                <Text className="text-foreground text-lg font-semibold">Confirm delivery address</Text>
+                <Link href="/addresses" asChild>
+                  <Pressable accessibilityRole="link" className="flex-row items-center gap-1" hitSlop={8}>
+                    <Plus size={14} color={colors.foreground} />
+                    <Text className="text-foreground text-sm font-medium">Manage</Text>
+                  </Pressable>
+                </Link>
               </View>
 
-              {/* Always mounted, text swapped. A conditionally rendered live
-                  region is inserted at the same moment its content first
-                  changes, and most screen readers announce nothing at all. */}
-              <Text
-                accessibilityLiveRegion="polite"
-                className={
-                  'mt-2 min-h-4 text-xs ' +
-                  (outsideArea ? 'text-destructive font-medium' : 'text-muted-foreground')
-                }
-              >
-                {outsideArea
-                  ? 'That is about ' +
-                    distanceKm +
-                    ' km from the store, outside the ' +
-                    config?.delivery_radius_km +
-                    ' km delivery area.'
-                  : position
-                    ? (coords ? 'Location shared' : 'Using your saved location') +
-                      (distanceKm !== null ? ' · ' + distanceKm + ' km from the store' : '') +
-                      '.'
-                    : locationNote}
-              </Text>
-            </View>
+              {book.entries.length > 0 ? (
+                <View className="mt-4 gap-3">
+                  {book.entries.map((entry) => {
+                    const active = entry.id === saved?.id && !addressOverridden;
+                    return (
+                      <Pressable
+                        key={entry.id}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => {
+                          selectAddress(entry.id);
+                          resetAddress();
+                          resetLandmark();
+                          setErrors((current) => ({ ...current, address: undefined }));
+                        }}
+                        className={
+                          'rounded-3xl border p-4 ' +
+                          (active ? 'border-primary bg-secondary' : 'border-border/70')
+                        }
+                      >
+                        <View className="flex-row items-center justify-between gap-2">
+                          <Text className="text-foreground text-sm font-semibold">{entry.label}</Text>
+                          {active ? (
+                            <View className="bg-primary h-5 w-5 shrink-0 items-center justify-center rounded-full">
+                              <Check size={12} color={colors.primaryForeground} />
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text className="text-muted-foreground mt-1 text-xs leading-relaxed">
+                          {toDeliveryAddress(entry)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
 
-            <View className="mt-4 gap-4">
-              <Field
-                label="Landmark (optional)"
-                value={landmark}
-                onChange={setLandmark}
-                placeholder="Near the church, opposite the bank"
-              />
-              <Field
-                label="Note for the rider (optional)"
-                value={notes}
-                onChange={setNotes}
-                placeholder="Gate code, or where to leave it"
-              />
-            </View>
+              <View className="mt-4 gap-4">
+                <Field
+                  label="Your name"
+                  value={name}
+                  onChange={(value) => {
+                    setName(value);
+                    setErrors((current) => ({ ...current, name: undefined }));
+                  }}
+                  placeholder="Who should the rider ask for?"
+                  error={errors.name}
+                  autoComplete="name"
+                  inputRef={nameRef}
+                  onNext={() => phoneRef.current?.focus()}
+                />
+                <Field
+                  label="Mobile number"
+                  value={phone}
+                  onChange={(value) => {
+                    setPhone(value);
+                    setErrors((current) => ({ ...current, phone: undefined }));
+                  }}
+                  placeholder="98123 45678"
+                  keyboardType="phone-pad"
+                  autoComplete="tel"
+                  error={errors.phone}
+                  inputRef={phoneRef}
+                  onNext={() => addressRef.current?.focus()}
+                />
+                <Field
+                  label="Delivery address"
+                  value={address}
+                  onChange={(value) => {
+                    setAddress(value);
+                    setErrors((current) => ({ ...current, address: undefined }));
+                  }}
+                  placeholder="House, street, locality"
+                  error={errors.address}
+                  multiline
+                  inputRef={addressRef}
+                />
+              </View>
 
-            {!session ? (
-              <View className="bg-surface mt-6 rounded-3xl p-5">
-                <Pressable
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: wantsAccount }}
-                  onPress={() => setWantsAccount((current) => !current)}
-                  className="flex-row items-start gap-3"
-                >
-                  <View
+              <View className="bg-surface mt-4 rounded-3xl p-4">
+                <View className="flex-row flex-wrap items-center gap-3">
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void locate()}
+                    disabled={isLocating || isPlacing}
                     className={
-                      'mt-0.5 h-4 w-4 shrink-0 items-center justify-center rounded border ' +
-                      (wantsAccount ? 'border-primary bg-primary' : 'border-border')
+                      'border-border h-10 flex-row items-center gap-2 rounded-full border px-4 ' +
+                      (isLocating || isPlacing ? 'opacity-60' : '')
                     }
                   >
-                    {wantsAccount ? <Check size={11} color={colors.primaryForeground} /> : null}
-                  </View>
-                  <View className="flex-1">
-                    <Text className="text-foreground text-sm font-medium">
-                      Save my details for next time
+                    {isLocating ? (
+                      <Loader2 size={16} color={colors.foreground} />
+                    ) : (
+                      <Crosshair size={16} color={colors.foreground} />
+                    )}
+                    <Text className="text-foreground text-sm font-semibold">
+                      {position ? 'Update my location' : 'Share my location'}
                     </Text>
-                    <Text className="text-muted-foreground mt-0.5 text-sm">
-                      Create an account with this number, and your orders follow you to any device.
-                    </Text>
-                  </View>
-                </Pressable>
+                  </Pressable>
+                  <Text className="text-muted-foreground flex-1 text-xs">
+                    Optional. It helps the rider find you and lets us check we deliver to your area.
+                  </Text>
+                </View>
 
-                {wantsAccount ? (
-                  <View className="mt-4">
-                    <Field
-                      label="Choose a password"
-                      value={signupPassword}
-                      onChange={setSignupPassword}
-                      secure
-                      error={errors.signupPassword}
-                      inputRef={passwordRef}
-                    />
-                    <Text className="text-muted-foreground mt-2 text-xs">{PASSWORD_HINT}</Text>
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-
-            {book.entries.length === 0 && isValidAddress(address) ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  addAddress({
-                    label: 'Home',
-                    line: address.trim(),
-                    city: config?.store_city ?? '',
-                    landmark: landmark.trim(),
-                  });
-                  toast.success('Address saved on this device');
-                }}
-                className="mt-4 flex-row items-center gap-1.5 self-start"
-              >
-                <MapPin size={14} color={colors.foreground} />
-                <Text className="text-foreground text-sm font-medium">
-                  Save this address for next time
+                {/* Always mounted, text swapped. A conditionally rendered live
+                    region is inserted at the same moment its content first
+                    changes, and most screen readers announce nothing at all. */}
+                <Text
+                  accessibilityLiveRegion="polite"
+                  className={
+                    'mt-2 min-h-4 text-xs ' +
+                    (outsideArea ? 'text-destructive font-medium' : 'text-muted-foreground')
+                  }
+                >
+                  {outsideArea
+                    ? 'That is about ' +
+                      distanceKm +
+                      ' km from the store, outside the ' +
+                      config?.delivery_radius_km +
+                      ' km delivery area.'
+                    : position
+                      ? (coords ? 'Location shared' : 'Using your saved location') +
+                        (distanceKm !== null ? ' · ' + distanceKm + ' km from the store' : '') +
+                        '.'
+                      : locationNote}
                 </Text>
-              </Pressable>
-            ) : null}
-          </View>
+              </View>
+
+              <View className="mt-4 gap-4">
+                <Field
+                  label="Landmark (optional)"
+                  value={landmark}
+                  onChange={setLandmark}
+                  placeholder="Near the church, opposite the bank"
+                />
+                <Field
+                  label="Note for the rider (optional)"
+                  value={notes}
+                  onChange={setNotes}
+                  placeholder="Gate code, or where to leave it"
+                />
+              </View>
+
+              {!session ? (
+                <View className="bg-surface mt-6 rounded-3xl p-5">
+                  <Pressable
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: wantsAccount }}
+                    onPress={() => setWantsAccount((current) => !current)}
+                    className="flex-row items-start gap-3"
+                  >
+                    <View
+                      className={
+                        'mt-0.5 h-4 w-4 shrink-0 items-center justify-center rounded border ' +
+                        (wantsAccount ? 'border-primary bg-primary' : 'border-border')
+                      }
+                    >
+                      {wantsAccount ? <Check size={11} color={colors.primaryForeground} /> : null}
+                    </View>
+                    <View className="flex-1">
+                      <Text className="text-foreground text-sm font-medium">
+                        Save my details for next time
+                      </Text>
+                      <Text className="text-muted-foreground mt-0.5 text-sm">
+                        Create an account with this number, and your orders follow you to any device.
+                      </Text>
+                    </View>
+                  </Pressable>
+
+                  {wantsAccount ? (
+                    <View className="mt-4">
+                      <Field
+                        label="Choose a password"
+                        value={signupPassword}
+                        onChange={setSignupPassword}
+                        secure
+                        error={errors.signupPassword}
+                        inputRef={passwordRef}
+                      />
+                      <Text className="text-muted-foreground mt-2 text-xs">{PASSWORD_HINT}</Text>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+
+              {book.entries.length === 0 && isValidAddress(address) ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    addAddress({
+                      label: 'Home',
+                      line: address.trim(),
+                      city: config?.store_city ?? '',
+                      landmark: landmark.trim(),
+                    });
+                    toast.success('Address saved on this device');
+                  }}
+                  className="mt-4 flex-row items-center gap-1.5 self-start"
+                >
+                  <MapPin size={14} color={colors.foreground} />
+                  <Text className="text-foreground text-sm font-medium">
+                    Save this address for next time
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
 
           {/* --- Delivery speed: only when there is one to choose ----- */}
-          {hasTierChoice(config) ? (
+          {step === 0 && hasTierChoice(config) ? (
             <View className="border-border/70 rounded-4xl border p-6">
               <Text className="text-foreground text-lg font-semibold">Delivery speed</Text>
               <View className="mt-4">
@@ -655,42 +775,94 @@ export default function CheckoutScreen() {
             </View>
           ) : null}
 
-          {/* --- Payment ------------------------------------------------ */}
-          <View className="border-border/70 rounded-4xl border p-6">
-            <Text className="text-foreground text-lg font-semibold">Payment</Text>
-            {onlineAvailable ? (
-              <View accessibilityRole="radiogroup" className="mt-4 gap-3">
-                <PaymentOption
-                  selected={paymentMethod === 'online'}
-                  onSelect={() => setPaymentChoice('online')}
-                  disabled={isPlacing}
-                  icon={<CreditCard size={20} color={colors.amber} />}
-                  title="Pay online"
-                  note="UPI, cards or netbanking through Razorpay. Opens a secure page in your browser."
-                />
-                <PaymentOption
-                  selected={paymentMethod === 'cod'}
-                  onSelect={() => setPaymentChoice('cod')}
-                  disabled={isPlacing}
-                  icon={<Banknote size={20} color={colors.amber} />}
-                  title="Cash on delivery"
-                  note="Pay the rider at your door."
-                />
+          {/* --- Step 2: choose how to pay ----------------------------- */}
+          {step === 1 ? (
+            <View className="border-border/70 rounded-4xl border p-6">
+              <Text className="text-foreground text-lg font-semibold">Choose how to pay</Text>
+              {onlineAvailable ? (
+                <View accessibilityRole="radiogroup" className="mt-4 gap-3">
+                  <PaymentOption
+                    selected={paymentMethod === 'online'}
+                    onSelect={() => setPaymentChoice('online')}
+                    disabled={isPlacing}
+                    icon={<Smartphone size={20} color={colors.amber} />}
+                    title="UPI"
+                    badge={codFee > 0 ? <Badge tone="good">No extra fee</Badge> : undefined}
+                    note="Google Pay, PhonePe, Paytm or any UPI app — cards and netbanking work too. Opens a secure Razorpay page in your browser."
+                  />
+                  <PaymentOption
+                    selected={paymentMethod === 'cod'}
+                    onSelect={() => setPaymentChoice('cod')}
+                    disabled={isPlacing}
+                    icon={<Banknote size={20} color={colors.amber} />}
+                    title="Cash on delivery"
+                    badge={codFee > 0 ? <Badge tone="neutral">{'+' + formatMoney(codFee)}</Badge> : undefined}
+                    note={
+                      codFee > 0
+                        ? 'Pay the rider when it arrives. A ' +
+                          formatMoney(codFee) +
+                          ' cash handling fee is added to the bill.'
+                        : 'Pay the rider when it arrives.'
+                    }
+                  />
+                </View>
+              ) : (
+              <View className="bg-surface mt-4 flex-row items-center gap-3 rounded-3xl p-4">
+                <View className="bg-amber-soft h-10 w-10 shrink-0 items-center justify-center rounded-2xl">
+                  <Banknote size={20} color={colors.amber} />
+                </View>
+                <View className="flex-1">
+                  <Text className="text-foreground text-sm font-semibold">Cash on delivery</Text>
+                  <Text className="text-muted-foreground text-xs">
+                    Pay the rider at your door. It is the only method this store takes today.
+                  </Text>
+                </View>
               </View>
-            ) : (
-            <View className="bg-surface mt-4 flex-row items-center gap-3 rounded-3xl p-4">
-              <View className="bg-amber-soft h-10 w-10 shrink-0 items-center justify-center rounded-2xl">
-                <Banknote size={20} color={colors.amber} />
-              </View>
-              <View className="flex-1">
-                <Text className="text-foreground text-sm font-semibold">Cash on delivery</Text>
-                <Text className="text-muted-foreground text-xs">
-                  Pay the rider at your door. It is the only method this store takes today.
-                </Text>
-              </View>
+              )}
+              {onlineAvailable ? (
+                <View className="mt-4 flex-row items-start gap-2">
+                  <ShieldCheck size={14} color={colors.mutedForeground} />
+                  <Text className="text-muted-foreground flex-1 text-xs">
+                    UPI payments are handled by Razorpay. We never see your UPI PIN or card details,
+                    and the order is only confirmed once Razorpay tells us the money arrived.
+                  </Text>
+                </View>
+              ) : null}
             </View>
-            )}
-          </View>
+          ) : null}
+
+          {/* --- Step 3: one last look ---------------------------------- */}
+          {step === 2 ? (
+            <View className="border-border/70 gap-3 rounded-4xl border p-6">
+              <Text className="text-foreground text-lg font-semibold">Confirm your order</Text>
+              <ReviewBlock title="Delivering to" onChange={() => setStep(0)} disabled={isPlacing}>
+                <Text className="text-foreground text-sm font-medium">
+                  {name.trim()} · {phone.trim()}
+                </Text>
+                <Text className="text-muted-foreground text-sm">{fullAddress}</Text>
+                {notes.trim() ? (
+                  <Text className="text-muted-foreground text-sm">Note: {notes.trim()}</Text>
+                ) : null}
+                {position ? (
+                  <Text className="text-muted-foreground text-sm">Location shared with the rider.</Text>
+                ) : null}
+              </ReviewBlock>
+              <ReviewBlock title="Paying by" onChange={() => setStep(1)} disabled={isPlacing}>
+                <Text className="text-muted-foreground text-sm">
+                  {paymentMethod === 'online'
+                    ? 'UPI — you pay ' +
+                      (totalText ?? 'the total') +
+                      ' on a secure Razorpay page, with any UPI app.'
+                    : 'Cash on delivery — have ' +
+                      (totalText ?? 'the total') +
+                      ' ready for the rider' +
+                      (quote?.cod_fee
+                        ? ', including the ' + formatMoney(quote.cod_fee) + ' cash handling fee.'
+                        : '.')}
+                </Text>
+              </ReviewBlock>
+            </View>
+          ) : null}
 
           {/* --- Your order and the bill ------------------------------- */}
           <View className="border-border/70 gap-6 rounded-4xl border p-6">
@@ -738,6 +910,9 @@ export default function CheckoutScreen() {
 
             <View className="border-border border-t pt-6">
               <BillLines quote={quote} />
+              <Text className="text-muted-foreground mt-3 text-xs">
+                {paymentMethod === 'online' ? 'Paying by UPI.' : 'Paying cash on delivery.'}
+              </Text>
               {isLoading ? (
                 <PulseSoft className="mt-3">
                   <Text className="text-muted-foreground text-xs">Pricing your basket…</Text>
@@ -792,7 +967,7 @@ export default function CheckoutScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ disabled: ctaDisabled }}
-          onPress={() => void submit()}
+          onPress={advance}
           disabled={ctaDisabled}
           className={
             'bg-primary h-13 w-full flex-row items-center justify-center gap-2 rounded-full active:scale-[0.99] ' +
@@ -800,20 +975,7 @@ export default function CheckoutScreen() {
           }
         >
           {isPlacing ? <Loader2 size={16} color={colors.primaryForeground} /> : null}
-          <Text className="text-primary-foreground text-base font-semibold">
-            {isPlacing
-              ? 'Placing order…'
-              : storeClosed
-                ? 'Store closed'
-                : paymentMethod === 'online'
-                  ? 'Continue to payment'
-                  : 'Place order'}
-          </Text>
-          {!isPlacing && !storeClosed && quote && flagged.length === 0 ? (
-            <Text className="text-primary-foreground num text-base font-semibold">
-              · {formatMoney(quote.grand_total)}
-            </Text>
-          ) : null}
+          <Text className="text-primary-foreground num text-base font-semibold">{ctaLabel}</Text>
         </Pressable>
       </View>
     </KeyboardAvoidingView>
@@ -916,6 +1078,125 @@ function CheckoutSkeleton() {
   );
 }
 
+/** Where the customer is, and a way back to any step already passed. */
+function StepIndicator({
+  current,
+  onSelect,
+  disabled,
+}: {
+  current: Step;
+  onSelect: (step: Step) => void;
+  disabled: boolean;
+}) {
+  return (
+    // Connectors flex to the width left over, so three labelled steps fit a
+    // 320dp screen; fixed-width ones pushed "Confirm" past the gutter.
+    <View className="mt-6 flex-row items-center">
+      {STEP_LABELS.map((label, index) => {
+        const done = index < current;
+        const active = index === current;
+        return (
+          <View key={label} className={'flex-row items-center ' + (index > 0 ? 'flex-1' : '')}>
+            {index > 0 ? (
+              <View
+                className={'mx-1.5 h-px flex-1 ' + (index <= current ? 'bg-primary' : 'bg-border')}
+              />
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: active, disabled: !done || disabled }}
+              onPress={() => onSelect(index as Step)}
+              disabled={!done || disabled}
+              className="flex-row items-center gap-1.5"
+              hitSlop={6}
+            >
+              <View
+                className={
+                  'h-6 w-6 items-center justify-center rounded-full border ' +
+                  (active
+                    ? 'border-primary bg-primary'
+                    : done
+                      ? 'border-primary bg-secondary'
+                      : 'border-border')
+                }
+              >
+                {done ? (
+                  <Check size={13} color={colors.foreground} />
+                ) : (
+                  <Text
+                    className={
+                      'num text-xs ' + (active ? 'text-primary-foreground' : 'text-muted-foreground')
+                    }
+                  >
+                    {index + 1}
+                  </Text>
+                )}
+              </View>
+              <Text
+                numberOfLines={1}
+                className={
+                  'text-[13px] font-medium ' + (active ? 'text-foreground' : 'text-muted-foreground')
+                }
+              >
+                {label}
+              </Text>
+            </Pressable>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+/** A small pill beside a payment option's title. */
+function Badge({ tone, children }: { tone: 'good' | 'neutral'; children: string }) {
+  return (
+    <View className={'rounded-full px-2 py-0.5 ' + (tone === 'good' ? 'bg-secondary' : 'bg-amber-soft')}>
+      <Text
+        className={
+          'num text-[11px] font-semibold ' +
+          (tone === 'good' ? 'text-foreground' : 'text-amber-foreground')
+        }
+      >
+        {children}
+      </Text>
+    </View>
+  );
+}
+
+/** A summary block on the confirm step, with a way back to change it. */
+function ReviewBlock({
+  title,
+  onChange,
+  disabled,
+  children,
+}: {
+  title: string;
+  onChange: () => void;
+  disabled: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <View className="bg-surface rounded-3xl p-5">
+      <View className="flex-row items-center justify-between gap-4">
+        <Text className="text-foreground text-sm font-semibold">{title}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={'Change ' + title.toLowerCase()}
+          onPress={onChange}
+          disabled={disabled}
+          className={'flex-row items-center gap-1 ' + (disabled ? 'opacity-60' : '')}
+          hitSlop={8}
+        >
+          <Pencil size={14} color={colors.foreground} />
+          <Text className="text-foreground text-sm font-medium">Change</Text>
+        </Pressable>
+      </View>
+      <View className="mt-2 gap-1">{children}</View>
+    </View>
+  );
+}
+
 /** One payment method: a radio in behaviour, a card in looks. */
 function PaymentOption({
   selected,
@@ -924,6 +1205,7 @@ function PaymentOption({
   icon,
   title,
   note,
+  badge,
 }: {
   selected: boolean;
   onSelect: () => void;
@@ -931,6 +1213,7 @@ function PaymentOption({
   icon: ReactNode;
   title: string;
   note: string;
+  badge?: ReactNode;
 }) {
   return (
     <Pressable
@@ -948,8 +1231,11 @@ function PaymentOption({
         {icon}
       </View>
       <View className="flex-1">
-        <Text className="text-foreground text-sm font-semibold">{title}</Text>
-        <Text className="text-muted-foreground text-xs">{note}</Text>
+        <View className="flex-row flex-wrap items-center gap-2">
+          <Text className="text-foreground text-sm font-semibold">{title}</Text>
+          {badge}
+        </View>
+        <Text className="text-muted-foreground mt-0.5 text-xs">{note}</Text>
       </View>
       <View
         className={

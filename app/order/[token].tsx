@@ -623,6 +623,7 @@ export default function OrderTrackerScreen() {
             <Row label="Item total" value={order.items_total} />
             <Row label="Delivery" value={order.delivery_fee} />
             <Row label="Handling" value={order.handling_fee} />
+            {order.cod_fee ? <Row label="Cash on delivery fee" value={order.cod_fee} /> : null}
             <View className="border-border flex-row items-center justify-between border-t pt-3">
               <Text className="text-foreground text-base font-semibold">Total</Text>
               <Text className="text-foreground num text-base font-semibold">

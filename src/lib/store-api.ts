@@ -177,11 +177,18 @@ export function toBasketItems(lines: CartLine[]) {
 export function quoteBasket(
   lines: CartLine[],
   deliveryType: DeliveryType,
+  paymentMethod: PaymentMethod,
   signal?: AbortSignal,
 ): Promise<BasketQuote> {
   return request<BasketQuote>('/api/store/quote', {
     method: 'POST',
-    body: { items: toBasketItems(lines), delivery_type: deliveryType },
+    // The method is sent because cash carries its own fee: the bill on the
+    // confirm step has to be the bill checkout will charge for *this* choice.
+    body: {
+      items: toBasketItems(lines),
+      delivery_type: deliveryType,
+      payment_method: paymentMethod,
+    },
     signal,
   });
 }

@@ -122,6 +122,11 @@ export interface StoreConfig {
 
   /** Whether checkout takes `payment_method: "online"`. Optional for older APIs. */
   online_payments?: boolean;
+  /**
+   * What choosing cash adds, for the label on the payment option. Display only:
+   * the total comes from the quote. Zero while `online_payments` is false.
+   */
+  cod_fee?: number;
 }
 
 /** One priced row of a quoted basket, as the server computed it. */
@@ -152,7 +157,14 @@ export interface BasketQuote {
   items_total: number;
   delivery_fee: number;
   handling_fee: number;
+  /**
+   * What paying cash adds — `COD_FEE` on the server, zero for UPI and zero
+   * whenever cash is the only way to pay. Optional for an older API.
+   */
+  cod_fee?: number;
   grand_total: number;
+  /** The method this bill was priced for, echoed back like `delivery_type`. */
+  payment_method?: PaymentMethod;
   free_delivery_shortfall: number;
   meets_minimum: boolean;
   unavailable: UnavailableItem[];
@@ -258,6 +270,8 @@ export interface TrackedOrder {
   items_total: number;
   delivery_fee: number;
   handling_fee: number;
+  /** The cash fee this order was charged. Absent from an older API. */
+  cod_fee?: number;
   grand_total: number;
   payment_method: PaymentMethod;
   /** The money in one word, derived server-side. Optional for older APIs. */

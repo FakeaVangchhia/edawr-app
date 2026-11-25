@@ -1,4 +1,11 @@
-import type { BasketQuote, CartLine, DeliveryTier, DeliveryType, StoreConfig } from '@/types';
+import type {
+  BasketQuote,
+  CartLine,
+  DeliveryTier,
+  DeliveryType,
+  PaymentMethod,
+  StoreConfig,
+} from '@/types';
 
 /**
  * Delivery tiers, as the UI needs to reason about them.
@@ -75,9 +82,32 @@ export function tierFor(
  * instant price under a slow selection until something else happens to
  * invalidate it — which is the whole failure this string exists to prevent.
  */
-export function quoteSignature(lines: CartLine[], deliveryType: DeliveryType): string {
+export function quoteSignature(
+  lines: CartLine[],
+  deliveryType: DeliveryType,
+  paymentMethod: PaymentMethod = 'cod',
+): string {
   const basket = lines.map((line) => `${line.product.id}:${line.quantity}`).join(',');
-  return `${deliveryType}|${basket}`;
+  // The method is part of the key for the same reason the tier is: switching
+  // from UPI to cash changes the bill without changing a line.
+  return `${deliveryType}|${paymentMethod}|${basket}`;
+}
+
+/**
+ * The method a bill is priced for before the customer has chosen one: UPI when
+ * the store takes it (the cheaper option, selected first on the payment step),
+ * otherwise cash. Mirrors the storefront's `lib/delivery.ts`.
+ */
+export function preferredPaymentMethod(config: StoreConfig | null): PaymentMethod {
+  return config?.online_payments ? 'online' : 'cod';
+}
+
+/**
+ * The fee to print beside "Cash on delivery", straight off the config. Zero
+ * when the config is missing, older, or says cash is the only option.
+ */
+export function cashFee(config: StoreConfig | null): number {
+  return config?.online_payments ? (config.cod_fee ?? 0) : 0;
 }
 
 /**

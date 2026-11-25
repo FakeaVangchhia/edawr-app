@@ -35,7 +35,12 @@ import { useQuote } from '@/hooks/useQuote';
 import { useCart, useStoreConfig } from '@/hooks/useStoreData';
 import { assetUrl } from '@/lib/api';
 import { addOne, clearCart, mergeLines, removeLine, setQuantity } from '@/lib/cart-store';
-import { DEFAULT_DELIVERY_TYPE, hasTierChoice } from '@/lib/delivery';
+import {
+  DEFAULT_DELIVERY_TYPE,
+  cashFee,
+  hasTierChoice,
+  preferredPaymentMethod,
+} from '@/lib/delivery';
 import { formatMoney } from '@/lib/format';
 import { GUTTER, colors } from '@/theme';
 import type { DeliveryType } from '@/types';
@@ -45,7 +50,11 @@ export default function CartScreen() {
   const { lines, hydrated } = useCart();
   const config = useStoreConfig();
   const [deliveryType, setDeliveryType] = useState<DeliveryType>(DEFAULT_DELIVERY_TYPE);
-  const { quote, isLoading, error } = useQuote(lines, deliveryType, hydrated);
+  // Priced for UPI when the store takes it, which is what checkout selects
+  // first; the note under the bill says what cash would add.
+  const paymentMethod = preferredPaymentMethod(config);
+  const codFee = cashFee(config);
+  const { quote, isLoading, error } = useQuote(lines, deliveryType, paymentMethod, hydrated);
 
   // Row totals, keyed by product, exactly as the server quantised them. Empty
   // while a quote is in flight, which is why the render below falls back to the
@@ -244,6 +253,12 @@ export default function CartScreen() {
           <View className={hasTierChoice(config) ? 'border-border border-t pt-6' : undefined}>
             <Text className="text-foreground mb-4 text-lg font-semibold">Bill</Text>
             <BillLines quote={quote} />
+            {paymentMethod === 'online' && codFee > 0 ? (
+              <Text className="text-muted-foreground mt-3 text-xs">
+                Priced for UPI. Cash on delivery adds {formatMoney(codFee)} — you choose at
+                checkout.
+              </Text>
+            ) : null}
             {isLoading ? (
               <PulseSoft className="mt-3">
                 <Text className="text-muted-foreground text-xs">Pricing your basket…</Text>

@@ -14,12 +14,11 @@ import type { CartLine } from '@/types';
  *   1. **A 401 ends the session; a 403 and a dropped connection do not.** Sign
  *      someone out because their wifi blinked and they lose their basket on a
  *      train.
- *   2. **`placeOrder` sends no `Authorization` header at all when signed out**,
- *      so guest checkout is byte-for-byte the request it has always been.
- *   3. **A stale token does not cost the customer their order.** Authentication
- *      runs before permission on the server, so a rejected token 401s even this
- *      public endpoint — the retry is what turns that into a guest order rather
- *      than a failed one.
+ *   2. **`placeOrder` never sends a request signed out.** Checkout needs an
+ *      account; it refuses locally with the server's own 401.
+ *   3. **A stale token ends the session instead of retrying as a guest**, and
+ *      the idempotency key survives the trip to sign-in and back, so the order
+ *      placed afterwards is still deduplicated against the attempt before.
  */
 
 const fetchMock = jest.fn();
@@ -144,13 +143,15 @@ describe('what ends a session', () => {
 });
 
 describe('placeOrder and the session', () => {
-  it('sends no Authorization header for a guest', async () => {
+  it('refuses to send at all when signed out — there is no guest checkout', async () => {
     fetchMock.mockImplementation(json({ id: 1, tracking_token: 't' }));
 
-    await placeOrder(LINES, DETAILS, 'instant');
+    const attempt = placeOrder(LINES, DETAILS, 'instant');
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(headerOf(0)).toBeNull();
+    // The same 401 the server would give, so the screen has one case to handle.
+    await expect(attempt).rejects.toMatchObject({ status: 401 });
+    await expect(attempt).rejects.toBeInstanceOf(ApiError);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('attaches the token when signed in', async () => {
@@ -162,21 +163,29 @@ describe('placeOrder and the session', () => {
     expect(headerOf(0)).toBe('Bearer a-token');
   });
 
-  it('retries as a guest, with the same key, when the token is stale', async () => {
+  it('does not retry as a guest when the token is stale — it ends the session', async () => {
     saveSession(SESSION);
-    fetchMock
-      .mockImplementationOnce(json({ detail: 'Signed out.' }, 401))
-      .mockImplementationOnce(json({ id: 1, tracking_token: 't' }));
+    fetchMock.mockImplementation(json({ detail: 'Signed out.' }, 401));
 
-    const order = await placeOrder(LINES, DETAILS, 'instant');
+    await expect(placeOrder(LINES, DETAILS, 'instant')).rejects.toMatchObject({ status: 401 });
 
-    expect(order.tracking_token).toBe('t');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(headerOf(1)).toBeNull();
+    // One attempt, and the session is gone: the checkout screen sees that and
+    // sends the customer to sign in, then back with the same basket.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readSession()).toBeNull();
+  });
 
-    // The same idempotency key on both attempts. If the first one somehow
-    // committed before answering 401, the retry is handed that order rather
-    // than placing a second one.
+  it('keeps the same idempotency key across a sign-in detour', async () => {
+    // The key comes from the basket, not the session, so the attempt after
+    // signing back in is still deduplicated against the one before.
+    saveSession(SESSION);
+    fetchMock.mockImplementation(json({ detail: 'Signed out.' }, 401));
+    await placeOrder(LINES, DETAILS, 'instant').catch(() => undefined);
+
+    saveSession(SESSION);
+    fetchMock.mockImplementation(json({ id: 1, tracking_token: 't' }));
+    await placeOrder(LINES, DETAILS, 'instant');
+
     const keyOf = (call: number) =>
       new Headers(fetchMock.mock.calls[call][1].headers).get('Idempotency-Key');
     expect(keyOf(1)).toBe(keyOf(0));
@@ -207,6 +216,7 @@ describe('placeOrder and the session', () => {
   });
 
   it('asks for online payment only when told to, and still sends no amount', async () => {
+    saveSession(SESSION);
     fetchMock.mockImplementation(json({ id: 1, tracking_token: 't' }));
 
     await placeOrder(LINES, DETAILS, 'instant', 'online');

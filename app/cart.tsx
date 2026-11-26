@@ -32,7 +32,7 @@ import { ImageFallback } from '@/components/ImageFallback';
 import { Pop, PulseSoft, Skeleton } from '@/components/ui/motion';
 import { toast } from '@/components/ui/toast';
 import { useQuote } from '@/hooks/useQuote';
-import { useCart, useStoreConfig } from '@/hooks/useStoreData';
+import { useCart, useSession, useStoreConfig } from '@/hooks/useStoreData';
 import { assetUrl } from '@/lib/api';
 import { addOne, clearCart, mergeLines, removeLine, setQuantity } from '@/lib/cart-store';
 import {
@@ -49,6 +49,7 @@ export default function CartScreen() {
   const router = useRouter();
   const { lines, hydrated } = useCart();
   const config = useStoreConfig();
+  const session = useSession();
   const [deliveryType, setDeliveryType] = useState<DeliveryType>(DEFAULT_DELIVERY_TYPE);
   // Priced for UPI when the store takes it, which is what checkout selects
   // first; the note under the bill says what cash would add.
@@ -93,8 +94,15 @@ export default function CartScreen() {
     Boolean(quote?.meets_minimum) && quote?.unavailable.length === 0 && !storeClosed;
   const unavailableIds = new Set(quote?.unavailable.map((item) => item.product_id) ?? []);
 
+  // Buying needs an account, so a signed-out customer's button goes to sign-in
+  // and says so, and sign-in brings them on to checkout. The checkout screen
+  // enforces the same rule itself; this only saves a bounce.
   const goToCheckout = () => {
     if (!canCheckout) return;
+    if (!session) {
+      router.push('/signin?next=' + encodeURIComponent('/checkout?tier=' + deliveryType));
+      return;
+    }
     router.push({ pathname: '/checkout', params: { tier: deliveryType } });
   };
 
@@ -313,7 +321,7 @@ export default function CartScreen() {
           }
         >
           <Text className="text-primary-foreground text-base font-semibold">
-            {storeClosed ? 'Store closed' : 'Checkout'}
+            {storeClosed ? 'Store closed' : session ? 'Checkout' : 'Sign in to check out'}
           </Text>
           {!storeClosed && quote ? (
             <Text className="text-primary-foreground num text-base font-semibold">

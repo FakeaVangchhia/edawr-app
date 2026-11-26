@@ -3,13 +3,13 @@
  *
  * Ported from `edawr-frontend/src/app/signin/SignInPage.tsx`.
  *
- * There is deliberately **no "forgot password" link**. The backend has no SMS
- * provider and no reset flow, so a link would lead nowhere; the footnote says
- * so plainly instead. An honest dead end beats a button that does nothing.
+ * "Forgotten your password?" opens `/signin/reset`, which takes a one-time
+ * code from the shop (an Admin issues it from the console) or, once the store
+ * has an SMS provider, from a text.
  */
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Link, useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 
 import { AuthError, AuthField, AuthShell, AuthSubmit, AuthSwitchLink } from '@/components/auth/AuthShell';
 import { toast } from '@/components/ui/toast';
@@ -107,10 +107,15 @@ export default function SignInScreen() {
         onPress={() => void submit()}
       />
 
-      <Text className="text-muted-foreground mt-4 text-xs leading-relaxed">
-        Forgotten your password? We cannot reset it by SMS yet — ask at the shop and we will sort
-        it out.
-      </Text>
+      <View className="mt-4 items-center">
+        <Link href={'/signin/reset?next=' + encodeURIComponent(next)} asChild>
+          <Pressable accessibilityRole="link" hitSlop={8}>
+            <Text className="text-foreground text-sm font-medium underline">
+              Forgotten your password?
+            </Text>
+          </Pressable>
+        </Link>
+      </View>
     </AuthShell>
   );
 }

@@ -72,8 +72,9 @@ export function AuthField({
   placeholder?: string;
   hint?: string;
   error?: string;
-  keyboardType?: 'phone-pad' | 'default';
-  autoComplete?: 'name' | 'tel' | 'password' | 'password-new';
+  keyboardType?: 'phone-pad' | 'number-pad' | 'default';
+  /** `sms-otp` lets Android offer a texted code; iOS reads `oneTimeCode` below. */
+  autoComplete?: 'name' | 'tel' | 'password' | 'password-new' | 'sms-otp';
   disabled?: boolean;
   onSubmitEditing?: () => void;
 }) {
@@ -90,6 +91,7 @@ export function AuthField({
         secureTextEntry={type === 'password'}
         keyboardType={keyboardType ?? (type === 'tel' ? 'phone-pad' : 'default')}
         autoComplete={autoComplete}
+        textContentType={autoComplete === 'sms-otp' ? 'oneTimeCode' : undefined}
         // A name or a phone number should never be capitalised or corrected by
         // the keyboard, and neither should a password.
         autoCapitalize={autoComplete === 'name' ? 'words' : 'none'}

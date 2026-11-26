@@ -60,7 +60,6 @@ import {
 import { ApiError, assetUrl } from '@/lib/api';
 import { clearCart } from '@/lib/cart-store';
 import { clearCheckoutAttempt } from '@/lib/checkout-attempt';
-import { signUp } from '@/lib/customer-api';
 import { DEFAULT_DELIVERY_TYPE, cashFee, hasTierChoice } from '@/lib/delivery';
 import { formatMoney } from '@/lib/format';
 import {
@@ -70,11 +69,8 @@ import {
   requestPosition,
   type Coordinates,
 } from '@/lib/geolocation';
-import { PASSWORD_HINT, passwordProblem } from '@/lib/password';
 import { saveProfile } from '@/lib/profile';
 import { recentOrdersArePersisted, rememberOrder } from '@/lib/recent-orders';
-import { saveSession } from '@/lib/session';
-import { registerForPushNotifications } from '@/push';
 import { placeOrder } from '@/lib/store-api';
 import { openWebPayment } from '@/lib/web-payment';
 import { checkoutBlocked, flaggedItems, parseUnavailable } from '@/lib/unavailable';
@@ -96,7 +92,6 @@ interface FieldErrors {
   name?: string;
   phone?: string;
   address?: string;
-  signupPassword?: string;
 }
 
 /**
@@ -140,11 +135,6 @@ export default function CheckoutScreen() {
   const [name, setName] = useDraft(session?.name || profile.name);
   const [phone, setPhone] = useDraft(localPhone(session?.phone) || profile.phone);
 
-  // The optional account offer, shown only to a guest. Unchecked by default: an
-  // untouched box is a guest order with zero extra keystrokes, which is the
-  // whole point of leaving checkout open to people without accounts.
-  const [wantsAccount, setWantsAccount] = useState(false);
-  const [signupPassword, setSignupPassword] = useState('');
   const [address, setAddress, resetAddress] = useDraft(savedAddress);
   const [landmark, setLandmark, resetLandmark] = useDraft(savedLandmark);
   const [notes, setNotes] = useState('');
@@ -195,7 +185,6 @@ export default function CheckoutScreen() {
   const nameRef = useRef<TextInput>(null);
   const phoneRef = useRef<TextInput>(null);
   const addressRef = useRef<TextInput>(null);
-  const passwordRef = useRef<TextInput>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -203,6 +192,17 @@ export default function CheckoutScreen() {
       mounted.current = false;
     };
   }, []);
+
+  // **Checkout needs an account** — the server refuses an order without one
+  // (401). Signed out, or signed out mid-visit by an expired session, the
+  // customer is sent to sign in and brought back here with the same tier; the
+  // basket is on the device, so nothing is lost. MMKV reads synchronously, so
+  // `session` is real from the first render — no hydration wait as on the web.
+  const signInHref = '/signin?next=' + encodeURIComponent('/checkout?tier=' + deliveryType);
+  const signedOut = hydrated && !session;
+  useEffect(() => {
+    if (signedOut) router.replace(signInHref);
+  }, [signedOut, signInHref, router]);
 
   // Each step starts at its top. Without this, tapping "Continue" from the
   // bottom of a long address form opened the payment step scrolled past its
@@ -268,12 +268,6 @@ export default function CheckoutScreen() {
     if (!isValidAddress(address)) {
       next.address = 'Enter a full address a rider could actually find.';
     }
-    // Only when the box is ticked. An untouched offer must never be able to
-    // block an order — that is the difference between an option and a wall.
-    if (wantsAccount && !session) {
-      const problem = passwordProblem(signupPassword, phone);
-      if (problem) next.signupPassword = problem;
-    }
     setErrors(next);
 
     // Report the topmost problem by taking the customer to it, in the order the
@@ -283,7 +277,6 @@ export default function CheckoutScreen() {
       [next.name, nameRef],
       [next.phone, phoneRef],
       [next.address, addressRef],
-      [next.signupPassword, passwordRef],
     ] as const).find(([message]) => message);
     if (first) {
       // Every field lives on the address step, so a problem found from a later
@@ -371,43 +364,6 @@ export default function CheckoutScreen() {
       });
       saveProfile({ name: name.trim(), phone: phone.trim() });
 
-      // **The account is created after the order, and cannot fail it.** By this
-      // point the order is committed, the token is remembered and the customer
-      // has bought their groceries. A sign-up that threw here — a number
-      // already taken, a password the server refuses, a dropped connection —
-      // must produce a message and nothing else.
-      //
-      // `claimToken` is what stops the new account opening on an empty list:
-      // the order predates it, and the phone number alone is not evidence of
-      // anything until it is verified. Possession of the tracking token is.
-      if (wantsAccount && !session) {
-        try {
-          saveSession(
-            await signUp({
-              phone: phone.trim(),
-              password: signupPassword,
-              name: name.trim(),
-              claimToken: order.tracking_token,
-            }),
-          );
-          // Registered here for the same reason signin.tsx and signup.tsx do
-          // it: this is the first moment there is an account to attach the
-          // handset to. Without it a customer who ticks the box at checkout is
-          // signed in on an unregistered device until the next cold launch — so
-          // the order they just placed, the one most worth being told about,
-          // produces no notifications at all.
-          void registerForPushNotifications();
-          toast.success('Account created');
-        } catch (signupError) {
-          toast.error('Your order is placed', {
-            description:
-              signupError instanceof ApiError && signupError.isConflict
-                ? 'That number already has an account — sign in to see this order in it.'
-                : 'We could not create your account. Try again from the Account screen.',
-          });
-        }
-      }
-
       // The idempotency key has been redeemed. Leaving it in storage means the
       // next checkout's first act is reading a spent one, and a used key
       // lingering on the device is exactly what confuses whoever is later
@@ -445,6 +401,17 @@ export default function CheckoutScreen() {
     } catch (caught: unknown) {
       if (!mounted.current) return;
 
+      // The session ran out between opening checkout and placing the order.
+      // `api.ts` has cleared it, so the sign-in gate above takes over on the
+      // next render; this only says why the screen is changing.
+      if (caught instanceof ApiError && caught.isUnauthenticated) {
+        toast.error('Sign in to place your order', {
+          description: 'Your basket is saved — you will come back here.',
+        });
+        setIsPlacing(false);
+        return;
+      }
+
       // A 409 means the catalogue moved under a basket that was valid when it
       // was built. Naming the exact rows is the difference between a customer
       // fixing it in one tap and a customer giving up.
@@ -461,6 +428,31 @@ export default function CheckoutScreen() {
   };
 
   if (!hydrated) return <CheckoutSkeleton />;
+
+  // Shown for the moment before the redirect above lands — and as a working
+  // link if it does not.
+  if (signedOut) {
+    return (
+      <View
+        className="bg-background flex-1 items-center justify-center py-20"
+        style={{ paddingHorizontal: GUTTER }}
+      >
+        <Text className="text-foreground text-2xl font-semibold">Sign in to place your order</Text>
+        <Text className="text-muted-foreground mt-2 text-center text-sm">
+          Your basket is saved. Sign in, or create an account with your mobile number, and you will
+          come straight back here.
+        </Text>
+        <Link href={signInHref} asChild>
+          <Pressable
+            accessibilityRole="link"
+            className="bg-primary mt-8 h-12 items-center justify-center rounded-full px-7"
+          >
+            <Text className="text-primary-foreground text-sm font-semibold">Sign in</Text>
+          </Pressable>
+        </Link>
+      </View>
+    );
+  }
 
   if (lines.length === 0 && !isPlacing) {
     return (
@@ -693,48 +685,6 @@ export default function CheckoutScreen() {
                   placeholder="Gate code, or where to leave it"
                 />
               </View>
-
-              {!session ? (
-                <View className="bg-surface mt-6 rounded-3xl p-5">
-                  <Pressable
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: wantsAccount }}
-                    onPress={() => setWantsAccount((current) => !current)}
-                    className="flex-row items-start gap-3"
-                  >
-                    <View
-                      className={
-                        'mt-0.5 h-4 w-4 shrink-0 items-center justify-center rounded border ' +
-                        (wantsAccount ? 'border-primary bg-primary' : 'border-border')
-                      }
-                    >
-                      {wantsAccount ? <Check size={11} color={colors.primaryForeground} /> : null}
-                    </View>
-                    <View className="flex-1">
-                      <Text className="text-foreground text-sm font-medium">
-                        Save my details for next time
-                      </Text>
-                      <Text className="text-muted-foreground mt-0.5 text-sm">
-                        Create an account with this number, and your orders follow you to any device.
-                      </Text>
-                    </View>
-                  </Pressable>
-
-                  {wantsAccount ? (
-                    <View className="mt-4">
-                      <Field
-                        label="Choose a password"
-                        value={signupPassword}
-                        onChange={setSignupPassword}
-                        secure
-                        error={errors.signupPassword}
-                        inputRef={passwordRef}
-                      />
-                      <Text className="text-muted-foreground mt-2 text-xs">{PASSWORD_HINT}</Text>
-                    </View>
-                  ) : null}
-                </View>
-              ) : null}
 
               {book.entries.length === 0 && isValidAddress(address) ? (
                 <Pressable

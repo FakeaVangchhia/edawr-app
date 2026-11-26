@@ -7,8 +7,8 @@
  * `phone_verified_at` yet — there is no SMS provider and no DLT registration —
  * so an account proves someone *knows* a number, not that they hold the SIM.
  * The consequences of that fall on the customer (older guest orders do not
- * appear; a forgotten password cannot be reset), and telling them up front is
- * cheaper than a support call afterwards.
+ * appear; a forgotten password is reset with a code from the shop rather than
+ * a text), and telling them up front is cheaper than a support call afterwards.
  */
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -137,8 +137,8 @@ export default function SignUpScreen() {
           yours.
         </Text>
         <Text className="text-muted-foreground text-xs leading-relaxed">
-          Keep the password somewhere safe: we have no way to reset it by SMS, so a forgotten one
-          means asking at the shop.
+          Forget your password later? The shop can give you a one-time code to set a new one — tap
+          &ldquo;Forgotten your password?&rdquo; on the sign-in screen.
         </Text>
       </View>
     </AuthShell>

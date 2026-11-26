@@ -127,6 +127,11 @@ export interface StoreConfig {
    * the total comes from the quote. Zero while `online_payments` is false.
    */
   cod_fee?: number;
+  /**
+   * Whether "Forgot password?" can text a reset code. False until the server
+   * has an SMS provider; the reset screen then sends the customer to the shop.
+   */
+  password_reset_by_sms?: boolean;
 }
 
 /** One priced row of a quoted basket, as the server computed it. */

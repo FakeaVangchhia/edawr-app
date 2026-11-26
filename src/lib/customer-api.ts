@@ -66,6 +66,35 @@ export async function signUp(details: SignUpDetails): Promise<CustomerSession> {
   return toSession(payload);
 }
 
+/**
+ * Text a reset code to `phone`. Resolves the same whether or not the number has
+ * an account — the server will not say — and rejects with a 503 `ApiError`
+ * while no SMS provider is configured.
+ */
+export async function requestPasswordResetCode(phone: string): Promise<void> {
+  await request('/api/auth/customer/password/forgot', {
+    method: 'POST',
+    body: { phone },
+  });
+}
+
+/**
+ * Redeem a reset code — read out at the shop or texted — and set a new
+ * password. Answers with a session, exactly as sign-in does: every other device
+ * is signed out and this one is signed in.
+ */
+export async function resetPassword(details: {
+  phone: string;
+  code: string;
+  newPassword: string;
+}): Promise<CustomerSession> {
+  const payload = await request<TokenPayload>('/api/auth/customer/password/reset', {
+    method: 'POST',
+    body: { phone: details.phone, code: details.code, new_password: details.newPassword },
+  });
+  return toSession(payload);
+}
+
 export async function signIn(phone: string, password: string): Promise<CustomerSession> {
   const payload = await request<TokenPayload>('/api/auth/customer/login', {
     method: 'POST',

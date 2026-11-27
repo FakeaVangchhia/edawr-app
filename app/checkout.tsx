@@ -57,7 +57,7 @@ import {
   selectedAddress,
   toDeliveryAddress,
 } from '@/lib/addresses';
-import { ApiError, assetUrl } from '@/lib/api';
+import { ApiError, SESSION_ENDED_TOAST_ID, assetUrl } from '@/lib/api';
 import { clearCart } from '@/lib/cart-store';
 import { clearCheckoutAttempt } from '@/lib/checkout-attempt';
 import { DEFAULT_DELIVERY_TYPE, cashFee, hasTierChoice } from '@/lib/delivery';
@@ -403,9 +403,12 @@ export default function CheckoutScreen() {
 
       // The session ran out between opening checkout and placing the order.
       // `api.ts` has cleared it, so the sign-in gate above takes over on the
-      // next render; this only says why the screen is changing.
+      // next render; this only says why the screen is changing — in place of
+      // the generic "You have been signed out." the interceptor just showed,
+      // which is why it shares that toast's id rather than stacking under it.
       if (caught instanceof ApiError && caught.isUnauthenticated) {
         toast.error('Sign in to place your order', {
+          id: SESSION_ENDED_TOAST_ID,
           description: 'Your basket is saved — you will come back here.',
         });
         setIsPlacing(false);

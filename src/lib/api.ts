@@ -405,6 +405,14 @@ export function setSessionExpiredHandler(handler: (() => void) | undefined): voi
 }
 
 /**
+ * The id of the "You have been signed out." notice the session-expired handler
+ * shows. A screen that can say *why* a session ended — checkout's "Sign in to
+ * place your order" — shows its toast with this id, which replaces the generic
+ * notice instead of stacking a second one under it.
+ */
+export const SESSION_ENDED_TOAST_ID = 'session-ended';
+
+/**
  * `request()`, with the customer's bearer token attached.
  *
  * The token is read from storage on every call rather than captured once, so

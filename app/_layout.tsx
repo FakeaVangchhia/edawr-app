@@ -32,7 +32,7 @@ import { Toaster, toast } from '@/components/ui/toast';
 import { ConfigErrorScreen, ErrorBoundary } from '@/ErrorBoundary';
 import { useRelocateOnReturn } from '@/hooks/useCurrentLocation';
 import { configError } from '@/config';
-import { setSessionExpiredHandler } from '@/lib/api';
+import { SESSION_ENDED_TOAST_ID, setSessionExpiredHandler } from '@/lib/api';
 import { refreshSession } from '@/lib/customer-api';
 import { runFirstLaunchLocate } from '@/lib/current-location';
 import { reportClientError, setReportedRoute } from '@/lib/report-error';
@@ -159,7 +159,9 @@ export default function RootLayout() {
   );
 
   useEffect(() => {
-    setSessionExpiredHandler(() => toast.error('You have been signed out.'));
+    setSessionExpiredHandler(() =>
+      toast.error('You have been signed out.', { id: SESSION_ENDED_TOAST_ID }),
+    );
     return () => setSessionExpiredHandler(undefined);
   }, []);
 

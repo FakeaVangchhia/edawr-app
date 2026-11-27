@@ -23,6 +23,7 @@ import Animated, { FadeInDown, FadeOutDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from 'lucide-react-native';
 
+import { enqueue } from '@/lib/toast-queue';
 import { colors, TOAST_OFFSET } from '@/theme';
 
 export interface ToastOptions {
@@ -41,10 +42,18 @@ export interface ToastOptions {
    * so leaving the offer up invites a second press that would undo nothing.
    */
   action?: { label: string; onPress: () => void };
+  /**
+   * sonner's `id`: a toast with the same id that is still showing is replaced
+   * in place rather than stacked under. Used so a screen can swap the generic
+   * "You have been signed out." for its own explanation — see
+   * `SESSION_ENDED_TOAST_ID` in `lib/api.ts` and `lib/toast-queue.ts`.
+   */
+  id?: string;
 }
 
 interface ToastRecord {
   id: number;
+  key?: string;
   tone: 'success' | 'error';
   message: string;
   description?: string;
@@ -67,12 +76,13 @@ function emit() {
 function push(tone: ToastRecord['tone'], message: string, options?: ToastOptions) {
   const record: ToastRecord = {
     id: nextId++,
+    key: options?.id,
     tone,
     message,
     description: options?.description,
     action: options?.action,
   };
-  queue = [...queue, record].slice(-MAX_VISIBLE);
+  queue = enqueue(queue, record, MAX_VISIBLE);
   emit();
 
   setTimeout(() => dismiss(record.id), DURATION_MS);

@@ -59,7 +59,7 @@ import type { OrderStatus, TrackedOrder } from '@/types';
 
 const POLL_MS = 10_000;
 
-const STEPS: Array<{ status: OrderStatus; label: string; note: string; icon: typeof Check }> = [
+const STEPS: { status: OrderStatus; label: string; note: string; icon: typeof Check }[] = [
   {
     status: 'Placed',
     label: 'Order confirmed',

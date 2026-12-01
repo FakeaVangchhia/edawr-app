@@ -20,7 +20,7 @@ export interface ReorderResult {
   /** Resolved against live catalogue rows, ready to merge into the cart. */
   lines: CartLine[];
   /** Names of items that could not be added, and why, so the UI can say so. */
-  skipped: Array<{ name: string; reason: 'unavailable' | 'delisted' }>;
+  skipped: { name: string; reason: 'unavailable' | 'delisted' }[];
 }
 
 /**

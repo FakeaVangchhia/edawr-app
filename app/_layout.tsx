@@ -22,7 +22,7 @@ import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useCallback, useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { View } from 'react-native';
+import { AppState, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -39,6 +39,9 @@ import { reportClientError, setReportedRoute } from '@/lib/report-error';
 import { addOrderNotificationListener, registerForPushNotifications } from '@/push';
 import { readSession, saveSession } from '@/lib/session';
 import '../global.css';
+
+/** Renew the customer token on resume once it is this old: half its 12-hour life. */
+const SESSION_RENEW_AFTER_MS = 6 * 60 * 60 * 1000;
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -130,17 +133,39 @@ export default function RootLayout() {
    * server said 401, and anything else — no signal on the walk to the shop —
    * must not sign someone out.
    */
+  //
+  // **And again on return to the foreground, once the token is six hours old**
+  // — half its twelve-hour life. A cold launch is not the only way back into
+  // the app: Android and iOS keep it in memory for days, and a customer who
+  // last launched it from cold the evening before used to find their session
+  // dead at checkout the next morning, which is the one screen that now
+  // requires it.
   useEffect(() => {
-    if (!readSession()) return;
-    void refreshSession()
-      .then((session) => {
-        saveSession(session);
-        // Only after the session is known good. Registering with a token the
-        // server has already retired would 401, and `push.ts` would swallow it
-        // — leaving a customer who looks signed in and is never notified.
-        return registerForPushNotifications();
-      })
-      .catch(() => {});
+    let renewedAt = 0;
+    let pushRegistered = false;
+
+    const renew = () => {
+      if (!readSession()) return;
+      renewedAt = Date.now();
+      void refreshSession()
+        .then((session) => {
+          saveSession(session);
+          // Only after the session is known good, and once per launch.
+          // Registering with a token the server has already retired would 401,
+          // and `push.ts` would swallow it — leaving a customer who looks
+          // signed in and is never notified.
+          if (pushRegistered) return;
+          pushRegistered = true;
+          return registerForPushNotifications();
+        })
+        .catch(() => {});
+    };
+
+    renew();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && Date.now() - renewedAt >= SESSION_RENEW_AFTER_MS) renew();
+    });
+    return () => subscription.remove();
   }, []);
 
   /**

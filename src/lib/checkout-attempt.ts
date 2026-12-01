@@ -45,7 +45,7 @@ interface StoredAttempt {
  * same basket — otherwise reordering the cart would silently mint a new key and
  * a retry would place a duplicate.
  */
-export function basketSignature(lines: Array<{ productId: number; quantity: number }>): string {
+export function basketSignature(lines: { productId: number; quantity: number }[]): string {
   return lines
     .map(({ productId, quantity }) => `${productId}:${quantity}`)
     .sort()

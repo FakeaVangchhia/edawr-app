@@ -254,7 +254,7 @@ function AppHeader({ onOpenSearch, onOpenAddresses }: { onOpenSearch: () => void
  * silently wrong in both apps. This file owns presentation; that one owns the
  * rule.
  */
-const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof Home; href: string }> = [
+const NAV_ITEMS: { key: TabKey; label: string; icon: typeof Home; href: string }[] = [
   { key: 'home', label: 'Home', icon: Home, href: '/' },
   { key: 'categories', label: 'Categories', icon: Grid2X2, href: '/categories' },
   { key: 'orders', label: 'Orders', icon: Package, href: '/orders' },

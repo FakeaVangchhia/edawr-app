@@ -13,7 +13,7 @@ import { storage } from './storage';
 
 jest.mock('expo-location', () => ({
   PermissionStatus: { GRANTED: 'granted', DENIED: 'denied', UNDETERMINED: 'undetermined' },
-  Accuracy: { Balanced: 3 },
+  Accuracy: { Balanced: 3, High: 4 },
   getForegroundPermissionsAsync: jest.fn(),
   requestForegroundPermissionsAsync: jest.fn(),
   getCurrentPositionAsync: jest.fn(),
@@ -25,6 +25,7 @@ const Location = require('expo-location') as Record<string, jest.Mock>;
 const granted = { granted: true, status: 'granted', canAskAgain: true };
 const undetermined = { granted: false, status: 'undetermined', canAskAgain: true };
 const deniedForever = { granted: false, status: 'denied', canAskAgain: false };
+const approximate = { ...granted, android: { accuracy: 'coarse' } };
 const here = { coords: { latitude: 23.74, longitude: 92.71 } };
 const chanmari = {
   name: 'Chanmari West',
@@ -35,7 +36,7 @@ const chanmari = {
   city: 'Aizawl',
 };
 
-// requestPosition races the fix against a ten-second timer; fake timers stop
+// requestPosition races the fix against a fifteen-second timer; fake timers stop
 // that timer outliving the test run.
 jest.useFakeTimers();
 
@@ -120,9 +121,58 @@ describe('locateCurrentAddress', () => {
     });
     expect(readAddresses().entries).toEqual([]);
   });
+
+  it('saves nothing when location was allowed only approximately', async () => {
+    // The entry would carry the coordinates, and checkout sends them as the
+    // delivery pin. The status is its own so the screen can offer Settings.
+    Location.getForegroundPermissionsAsync.mockResolvedValue(approximate);
+
+    expect(await locateCurrentAddress({ ask: true })).toBeNull();
+    expect(getLocateSnapshot()).toEqual({ status: 'approximate', pending: null });
+    expect(readAddresses().entries).toEqual([]);
+  });
+
+  it('saves nothing, and keeps no pending fix, when the fix is too rough', async () => {
+    Location.getForegroundPermissionsAsync.mockResolvedValue(granted);
+    Location.getCurrentPositionAsync.mockResolvedValue({
+      coords: { latitude: 23.74, longitude: 92.71, accuracy: 900 },
+    });
+    Location.reverseGeocodeAsync.mockResolvedValue([chanmari]);
+
+    expect(await locateCurrentAddress({ ask: true })).toBeNull();
+    expect(getLocateSnapshot()).toEqual({ status: 'failed', pending: null });
+    expect(Location.reverseGeocodeAsync).not.toHaveBeenCalled();
+    expect(readAddresses().entries).toEqual([]);
+  });
 });
 
 describe('relocateIfAllowed', () => {
+  it('stays put while the permission is still approximate', async () => {
+    Location.getForegroundPermissionsAsync.mockResolvedValue(approximate);
+    await locateCurrentAddress({ ask: true });
+
+    await relocateIfAllowed();
+
+    expect(getLocateSnapshot().status).toBe('approximate');
+    expect(Location.getCurrentPositionAsync).not.toHaveBeenCalled();
+  });
+
+  it('locates once Precise location is switched on in Settings', async () => {
+    Location.getForegroundPermissionsAsync.mockResolvedValue(approximate);
+    await locateCurrentAddress({ ask: true });
+
+    Location.getForegroundPermissionsAsync.mockResolvedValue({
+      ...granted,
+      android: { accuracy: 'fine' },
+    });
+    Location.getCurrentPositionAsync.mockResolvedValue(here);
+    Location.reverseGeocodeAsync.mockResolvedValue([chanmari]);
+    await relocateIfAllowed();
+
+    expect(getLocateSnapshot().status).toBe('located');
+    expect(Location.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
+  });
+
   it('locates silently once location is switched on in Settings', async () => {
     Location.getForegroundPermissionsAsync.mockResolvedValue(deniedForever);
     await locateCurrentAddress({ ask: true });

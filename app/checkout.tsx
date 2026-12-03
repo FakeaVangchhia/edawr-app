@@ -27,6 +27,7 @@ import {
   MapPin,
   Pencil,
   Plus,
+  Settings,
   ShieldCheck,
   Smartphone,
 } from 'lucide-react-native';
@@ -60,6 +61,7 @@ import {
 import { ApiError, SESSION_ENDED_TOAST_ID, assetUrl } from '@/lib/api';
 import { clearCart } from '@/lib/cart-store';
 import { clearCheckoutAttempt } from '@/lib/checkout-attempt';
+import { openLocationSettings } from '@/lib/current-location';
 import { DEFAULT_DELIVERY_TYPE, cashFee, hasTierChoice } from '@/lib/delivery';
 import { formatMoney } from '@/lib/format';
 import {
@@ -153,6 +155,9 @@ export default function CheckoutScreen() {
   const [coords, setCoords] = useState<Coordinates | null>(null);
   const [isLocating, setIsLocating] = useState(false);
   const [locationNote, setLocationNote] = useState('');
+  // The last attempt was refused for approximate-only permission, the one
+  // failure whose fix is a switch this screen can take the customer to.
+  const [needsPrecise, setNeedsPrecise] = useState(false);
 
   /**
    * Guards the state writes after `await placeOrder`.
@@ -311,6 +316,7 @@ export default function CheckoutScreen() {
     if (isLocating) return;
     setIsLocating(true);
     setLocationNote('');
+    setNeedsPrecise(false);
 
     const { coords: found, failure: why } = await requestPosition();
     if (!mounted.current) return;
@@ -322,6 +328,7 @@ export default function CheckoutScreen() {
       // Never an error state. The address field is the real input and this is a
       // hint layered on it, so the copy says so rather than demanding a retry.
       setLocationNote(GEOLOCATION_MESSAGES[why]);
+      setNeedsPrecise(why === 'approximate');
     }
     setIsLocating(false);
   };
@@ -672,6 +679,18 @@ export default function CheckoutScreen() {
                         '.'
                       : locationNote}
                 </Text>
+                {/* Only while the note above is the one being shown. The switch
+                    is in this app's page in Settings on both platforms. */}
+                {needsPrecise && !position ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={openLocationSettings}
+                    className="border-border mt-3 h-10 flex-row items-center gap-2 self-start rounded-full border px-4"
+                  >
+                    <Settings size={16} color={colors.foreground} />
+                    <Text className="text-foreground text-sm font-semibold">Open settings</Text>
+                  </Pressable>
+                ) : null}
               </View>
 
               <View className="mt-4 gap-4">

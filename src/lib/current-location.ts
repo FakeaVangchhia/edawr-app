@@ -25,7 +25,7 @@ import * as Location from 'expo-location';
 import { Linking } from 'react-native';
 
 import { readAddresses, saveCurrentLocation, type SavedAddress } from './addresses';
-import { requestPosition, type Coordinates } from './geolocation';
+import { isApproximate, requestPosition, type Coordinates } from './geolocation';
 import { storage } from './storage';
 import { isValidAddress } from './validation';
 
@@ -38,7 +38,9 @@ export type LocateStatus =
   | 'denied'
   /** Declined for good: only the Settings app can turn it back on. */
   | 'blocked'
-  /** Location services off, no fix in time, or no street for the fix. */
+  /** Allowed only approximately: Settings can switch on Precise location. */
+  | 'approximate'
+  /** Location services off, no fix in time, a fix too rough, or no street for it. */
   | 'failed';
 
 export interface LocateState {
@@ -132,10 +134,13 @@ export async function locateCurrentAddress({
       return null;
     }
 
-    // Permission is settled, so this does not prompt; it brings the timeout.
-    const { coords } = await requestPosition();
+    // Permission is settled, so this does not prompt; it brings the timeout
+    // and the precision rules. A rough fix is not saved even though its street
+    // might read fine: the entry carries the coordinates, and checkout sends
+    // them as the delivery pin.
+    const { coords, failure } = await requestPosition();
     if (!coords) {
-      set({ status: 'failed' });
+      set({ status: failure === 'approximate' ? 'approximate' : 'failed' });
       return null;
     }
 
@@ -171,7 +176,8 @@ export function takePendingFix(): Coordinates | null {
 /**
  * Send the customer to this app's page in Settings.
  *
- * For `blocked`, where asking again shows nothing. `useRelocateOnReturn`
+ * For `blocked`, where asking again shows nothing, and `approximate`, where
+ * the Precise location switch is only in Settings. `useRelocateOnReturn`
  * notices when they come back with it switched on.
  */
 export function openLocationSettings() {
@@ -181,15 +187,20 @@ export function openLocationSettings() {
 /**
  * Re-check silently after a trip to Settings. Never prompts.
  *
- * Called when the app returns to the foreground while `denied` or `blocked`.
- * If the customer switched location on, this locates them; otherwise the
- * status stays as it was.
+ * Called when the app returns to the foreground while `denied`, `blocked` or
+ * `approximate`. If the customer switched (precise) location on, this locates
+ * them; otherwise the status stays as it was — including not flashing
+ * "Finding your location…" for a permission that is still approximate.
  */
 export async function relocateIfAllowed(): Promise<void> {
-  if (state.status !== 'denied' && state.status !== 'blocked') return;
+  if (state.status !== 'denied' && state.status !== 'blocked' && state.status !== 'approximate') {
+    return;
+  }
   try {
     const permission = await Location.getForegroundPermissionsAsync();
-    if (permission.granted) await locateCurrentAddress({ ask: false });
+    if (permission.granted && !isApproximate(permission)) {
+      await locateCurrentAddress({ ask: false });
+    }
   } catch {
     // Same as declining: the address form is right there.
   }

@@ -284,13 +284,18 @@ function LocateCard({ onNeedsTyping }: { onNeedsTyping: () => void }) {
     }
   };
 
-  if (status === 'blocked') {
+  if (status === 'blocked' || status === 'approximate') {
     return (
       <View className="bg-surface mt-8 rounded-3xl p-5">
-        <Text className="text-foreground text-sm font-semibold">Location is off for eDawr</Text>
+        <Text className="text-foreground text-sm font-semibold">
+          {status === 'blocked'
+            ? 'Location is off for eDawr'
+            : 'eDawr only has your approximate location'}
+        </Text>
         <Text className="text-muted-foreground mt-1 text-sm">
-          Turn it on in Settings and we will fill in your address when you come back. Or add one
-          by hand.
+          {status === 'blocked'
+            ? 'Turn it on in Settings and we will fill in your address when you come back. Or add one by hand.'
+            : 'That is not close enough to guide a rider. Turn on Precise location in Settings and we will fill in your address when you come back. Or add one by hand.'}
         </Text>
         <Pressable
           accessibilityRole="button"
@@ -311,7 +316,7 @@ function LocateCard({ onNeedsTyping }: { onNeedsTyping: () => void }) {
       : status === 'failed'
         ? pending
           ? 'We found you, but could not read the street name. Type it below and we will save your position with it.'
-          : 'We could not get a fix just now. Try again, or add an address by hand.'
+          : 'We could not pin down where you are just now. Try again near a window, or add an address by hand.'
         : '';
 
   return (

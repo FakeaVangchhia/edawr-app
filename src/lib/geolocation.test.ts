@@ -5,6 +5,7 @@ import {
   distanceFromStore,
   haversineKm,
   isDeliverable,
+  PRECISE_ENOUGH_M,
   requestPosition,
   type Coordinates,
 } from './geolocation';
@@ -97,7 +98,7 @@ describe('distanceFromStore', () => {
 
 jest.mock('expo-location', () => ({
   PermissionStatus: { GRANTED: 'granted', DENIED: 'denied', UNDETERMINED: 'undetermined' },
-  Accuracy: { Balanced: 3 },
+  Accuracy: { Balanced: 3, High: 4 },
   getForegroundPermissionsAsync: jest.fn(),
   requestForegroundPermissionsAsync: jest.fn(),
   getCurrentPositionAsync: jest.fn(),
@@ -137,6 +138,78 @@ describe('requestPosition', () => {
     });
 
     await expect(requestPosition()).resolves.toMatchObject({ accuracyM: 18.5 });
+  });
+
+  it('asks for a high-accuracy fix, not the tower-and-Wi-Fi one', async () => {
+    // This position is the delivery pin. `Balanced` is good to about a hundred
+    // metres, which on a hillside is a different road.
+    Location.getForegroundPermissionsAsync.mockResolvedValue(granted);
+    Location.getCurrentPositionAsync.mockResolvedValue({
+      coords: { latitude: 23.73, longitude: 92.72, accuracy: 8 },
+    });
+
+    await requestPosition();
+
+    expect(Location.getCurrentPositionAsync).toHaveBeenCalledWith({ accuracy: 4 });
+  });
+
+  it('refuses a fix too rough to guide a rider', async () => {
+    // Sending it would point the rider somewhere confidently wrong; the typed
+    // address is the better instruction.
+    Location.getForegroundPermissionsAsync.mockResolvedValue(granted);
+    Location.getCurrentPositionAsync.mockResolvedValue({
+      coords: { latitude: 23.73, longitude: 92.72, accuracy: PRECISE_ENOUGH_M + 1 },
+    });
+
+    await expect(requestPosition()).resolves.toEqual({ coords: null, failure: 'imprecise' });
+  });
+
+  it('accepts a fix exactly at the limit', async () => {
+    Location.getForegroundPermissionsAsync.mockResolvedValue(granted);
+    Location.getCurrentPositionAsync.mockResolvedValue({
+      coords: { latitude: 23.73, longitude: 92.72, accuracy: PRECISE_ENOUGH_M },
+    });
+
+    await expect(requestPosition()).resolves.toEqual({
+      coords: { latitude: 23.73, longitude: 92.72 },
+      failure: null,
+      accuracyM: PRECISE_ENOUGH_M,
+    });
+  });
+
+  it('does not read a fix when iOS granted only approximate location', async () => {
+    // Every fix would be a kilometre or more out. Saying so by name lets the
+    // copy point at the Precise location switch instead of blaming the signal.
+    Location.getForegroundPermissionsAsync.mockResolvedValue({
+      ...granted,
+      ios: { scope: 'whenInUse', accuracy: 'reduced' },
+    });
+
+    await expect(requestPosition()).resolves.toEqual({ coords: null, failure: 'approximate' });
+    expect(Location.getCurrentPositionAsync).not.toHaveBeenCalled();
+  });
+
+  it('reports approximate when the Android prompt was answered "Approximate"', async () => {
+    Location.getForegroundPermissionsAsync.mockResolvedValue(undetermined);
+    Location.requestForegroundPermissionsAsync.mockResolvedValue({
+      ...granted,
+      android: { accuracy: 'coarse' },
+    });
+
+    await expect(requestPosition()).resolves.toEqual({ coords: null, failure: 'approximate' });
+    expect(Location.getCurrentPositionAsync).not.toHaveBeenCalled();
+  });
+
+  it('reads a fix when Android granted precise location', async () => {
+    Location.getForegroundPermissionsAsync.mockResolvedValue({
+      ...granted,
+      android: { accuracy: 'fine' },
+    });
+    Location.getCurrentPositionAsync.mockResolvedValue({
+      coords: { latitude: 23.73, longitude: 92.72, accuracy: 12 },
+    });
+
+    await expect(requestPosition()).resolves.toMatchObject({ failure: null, accuracyM: 12 });
   });
 
   it('asks for permission when it has not been asked before', async () => {

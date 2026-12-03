@@ -42,8 +42,38 @@ export interface Coordinates {
 export type GeolocationFailure =
   | 'unsupported'
   | 'denied'
+  /**
+   * Allowed, but only approximately: the customer chose "Approximate" in the
+   * OS prompt (Android 12+, iOS 14+). Every fix is then a kilometre or more
+   * out, so none is read. Only the Settings app can change it.
+   */
+  | 'approximate'
+  /** A fix arrived, but rougher than `PRECISE_ENOUGH_M`. */
+  | 'imprecise'
   | 'unavailable'
   | 'timeout';
+
+/**
+ * The roughest fix worth sending a rider to, in metres.
+ *
+ * A position from this file becomes the order's delivery pin, and the rider's
+ * Navigate aims straight at it. On Aizawl's ridges a couple of hundred metres
+ * is a different road or a different level of the hill, so a rougher fix is
+ * worse than none: the typed address is still there, and it does not point
+ * the rider somewhere confidently wrong.
+ */
+export const PRECISE_ENOUGH_M = 150;
+
+/**
+ * Whether the customer granted location only approximately.
+ *
+ * Read from the permission rather than the fix, so the message can say *why*
+ * (a setting) instead of guessing at signal. Both fields are absent on older
+ * OS versions, which never offered the choice.
+ */
+export function isApproximate(permission: Location.LocationPermissionResponse): boolean {
+  return permission.ios?.accuracy === 'reduced' || permission.android?.accuracy === 'coarse';
+}
 
 export interface GeolocationResult {
   coords: Coordinates | null;
@@ -64,6 +94,10 @@ export interface GeolocationResult {
 export const GEOLOCATION_MESSAGES: Record<GeolocationFailure, string> = {
   unsupported: 'This device cannot share a location. Your address is enough.',
   denied: 'Location is off for eDawr in your phone settings. Your typed address is enough.',
+  approximate:
+    'eDawr only has your approximate location. Turn on Precise location for eDawr in your phone settings. Your typed address is enough.',
+  imprecise:
+    'Your phone could only place you roughly, not closely enough to guide a rider. Try again near a window. Your typed address is enough.',
   unavailable: 'We could not get a fix just now. Your typed address is enough.',
   timeout: 'That took too long. Your typed address is enough.',
 };
@@ -76,40 +110,61 @@ export const GEOLOCATION_MESSAGES: Record<GeolocationFailure, string> = {
  * this is a hint layered on top of it. That contract is why the whole body is
  * inside one `try`.
  *
- * Ten seconds, and a fix up to 60s old is accepted: a fresh GPS lock can take a
- * long while indoors, and a position from a minute ago is easily precise enough
- * to decide which side of an 8 km radius someone is on.
+ * **`High` accuracy, unlike the rider app's `Balanced`.** This position is
+ * where the bag is delivered, not a progress dot, and it is read once per tap
+ * rather than every few seconds for a shift, so the battery argument that
+ * settles the rider app does not apply. `Balanced` is the Wi-Fi-and-towers
+ * mode, typically good to about a hundred metres.
+ *
+ * Fifteen seconds, because a GPS lock takes longer than a tower fix, more so
+ * indoors.
  *
  * **The permission is only ever requested once per install by the OS.** Asking
  * again after a denial does not re-prompt — it returns `denied` immediately —
  * which is why the copy for that case has to point at the settings app rather
  * than suggest trying again.
  */
-export async function requestPosition(timeoutMs = 10_000): Promise<GeolocationResult> {
+export async function requestPosition(timeoutMs = 15_000): Promise<GeolocationResult> {
   try {
-    const { status, canAskAgain } = await Location.getForegroundPermissionsAsync();
+    let permission = await Location.getForegroundPermissionsAsync();
 
-    let granted = status === Location.PermissionStatus.GRANTED;
-    if (!granted) {
+    if (permission.status !== Location.PermissionStatus.GRANTED) {
       // Only prompt when the OS will actually show something. Calling request
       // after a hard denial resolves instantly with the same answer, and doing
       // it on every tap makes the button look broken.
-      if (!canAskAgain) return { coords: null, failure: 'denied' };
-      const asked = await Location.requestForegroundPermissionsAsync();
-      granted = asked.status === Location.PermissionStatus.GRANTED;
+      if (!permission.canAskAgain) return { coords: null, failure: 'denied' };
+      permission = await Location.requestForegroundPermissionsAsync();
     }
 
-    if (!granted) return { coords: null, failure: 'denied' };
+    if (permission.status !== Location.PermissionStatus.GRANTED) {
+      return { coords: null, failure: 'denied' };
+    }
+    if (isApproximate(permission)) return { coords: null, failure: 'approximate' };
 
     // `expo-location` has no timeout option of its own — it waits for the OS
     // indefinitely — so the race is the timeout. Indoors on a cold GPS this is
-    // the branch that actually fires.
+    // the branch that actually fires. Cleared either way, so a fix that wins
+    // does not leave the timer running.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const position = await Promise.race([
-      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
-      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), timeoutMs)),
-    ]);
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+      new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), timeoutMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
 
     if (position === 'timeout') return { coords: null, failure: 'timeout' };
+
+    const accuracyM =
+      typeof position.coords.accuracy === 'number' && Number.isFinite(position.coords.accuracy)
+        ? position.coords.accuracy
+        : null;
+
+    // A device that reports no radius is let through: there is nothing to
+    // judge it by, and the permission above already said precise.
+    if (accuracyM !== null && accuracyM > PRECISE_ENOUGH_M) {
+      return { coords: null, failure: 'imprecise' };
+    }
 
     return {
       coords: {
@@ -117,10 +172,7 @@ export async function requestPosition(timeoutMs = 10_000): Promise<GeolocationRe
         longitude: position.coords.longitude,
       },
       failure: null,
-      accuracyM:
-        typeof position.coords.accuracy === 'number' && Number.isFinite(position.coords.accuracy)
-          ? position.coords.accuracy
-          : null,
+      accuracyM,
     };
   } catch {
     // Location services switched off at the OS level throws rather than
